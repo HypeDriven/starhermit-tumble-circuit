@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T09:42:51.108897+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:50:38.540664+00:00",
+    "coverArtUpdatedAt": "2026-12-01T22:37:31.497629+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:50:38.53184+00:00",
+      "deployedAt": "2026-12-01T22:37:31.487157+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Race through colorful obstacle courses, survive elimination rounds, and compete to reach the final.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:50:38.803Z",
-  "sourceCommit": "02d6fca41178b8d31983cc35795f677d54f1fcc2",
-  "bytesReceived": 2021294,
-  "archiveSha256": "d9009aa190b882e2ab26dea7962f8c529837aacb529d9ccbd9262a3ac8479b10",
+  "publishedAt": "2026-12-01T22:37:31.590Z",
+  "sourceCommit": "c68b058c99e812d3875ca2c9c9ad901402972675",
+  "bytesReceived": 2021267,
+  "archiveSha256": "35770913b1155e973ba593f8bdb10d1305ab819f72e8fe2ec6e46c6f1a219ea1",
   "indexSha256": "233787818f4495a1108fab556f49ee7857661dfd720a1dc39a5609d62dbfadf0",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2021294,
+    "bytesReceived": 2021267,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
