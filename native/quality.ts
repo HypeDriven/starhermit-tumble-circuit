@@ -3,9 +3,8 @@
 // browser build's art columns and budgets (js/render/gfx.js TABLE / BUDGETS) stay
 // keyed by the runtime's quality tier (frame().quality), with the burst sparks
 // scaled within the tier by the level's particle budget (at most 2×). The runtime
-// owns what the old Graphics panel did besides: Auto and the level choice, render
-// scale and the pixel-ratio cap, adaptive resolution, the frame-rate limit and its
-// readout. The old per-category overrides are not offered (Options choose a level).
+// exposes Auto and Custom in Options. The game's tier and level still pick its
+// art and budgets, and Custom can lower individual effects in window frames.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

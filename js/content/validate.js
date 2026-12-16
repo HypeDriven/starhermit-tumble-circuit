@@ -59,8 +59,9 @@ export function validateSolvable(def, maxTicks = null) {
   let softLocked = false;
 
   for (const attemptSeed of [1, 2]) {
-    const state = createState(def, [{ id: 'probe', name: 'Probe', color: 0, isBot: true }],
-      { quota: 1, botSkill: 1.0, seedOverride: (def.seed + attemptSeed) >>> 0 });
+    const roster = [{ id: 'probe', name: 'Probe', color: 0, isBot: true }];
+    if (def.partnerGate) roster.push({ id: 'partner', name: 'Partner', color: 0, isBot: true });
+    const state = createState(def, roster, { quota: roster.length, botSkill: 1.0, seedOverride: (def.seed + attemptSeed) >>> 0 });
     finished = false; lastProgress = -1; stallTicks = 0; softLocked = false;
     while (state.phase === 'active' && state.tick < limit) {
       step(state);

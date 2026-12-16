@@ -23,7 +23,7 @@ export function roundResults(state) {
     let qualified = false;
     if (state.kind === 'race') {
       if (finished) qualified = (finishIdx.get(p.id) != null ? finishIdx.get(p.id) : 1e9) < quota;
-      else qualified = state.finishOrder.length + countUnfinishedAhead(ranked, p, state) < quota &&
+      else qualified = !state.finishRequired && state.finishOrder.length + countUnfinishedAhead(ranked, p, state) < quota &&
         state.terminal && state.terminal.reason === 'time';
     } else {
       qualified = place <= quota;

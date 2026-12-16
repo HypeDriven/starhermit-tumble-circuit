@@ -109,6 +109,8 @@ export function courseName(def: Def | null): string {
   if (def.challenge) return tn("challenges", def.challenge, def.name ?? def.id);
   if (def.type === "stage") return tn("stages", def.id, def.name ?? def.id);
   if (def.type === "arena") return tn("arenas", def.id, def.name ?? def.id);
+  if (def.type === "workshop") return t("workshopCourse");
+  if (def.type === "draft") return t("trapDraft");
   if (def.type === "lesson") return tn("lessons", def.id, def.title ?? def.id);
   if (/^daily-/.test(def.id || "")) return t("dailyName", { date: def.id.slice(6) });
   return tn("showCourses", def.id, def.name || def.id);

@@ -27,15 +27,17 @@ import { frame } from "starhermit:engine";
 import { primaryPointer, requestRebind, touchControlsVisible } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { Content, Scoring, Sim, Themes, type Def } from "./game.ts";
+import { Content, Course, Scoring, Sim, Themes, type Def } from "./game.ts";
 import { courseName, lessonText, mechanicName, playerName, pt, t, themeName, tn } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import { highContrast, token } from "./style.ts";
 import {
-  ACHIEVEMENTS, BOTS, SKILLS, app, backAuto, bannerText, continueShow, endRoundTo, fresh, goalText, invite, keysFor, later, menu, open,
-  pauseRound, practiceCourses, profileName, resumeRound, retryCurrent, showTitle, signIn, sound, startChallenge, startDaily, startJourneyStage,
-  startLesson, startPractice, startShow, work,
+  ACHIEVEMENTS, BOTS, SKILLS, app, backAuto, bannerText, continueShow, copyWorkshop, currentWeeklyShow, editWorkshop, endRoundTo, fresh, goalText,
+  importWorkshop, invite, keysFor, later, menu, open, pauseRound, practiceCourses, profileName, resumeRound, retryCurrent, saveWorkshop, showTitle,
+  signIn, sound, startChallenge, startDaily, startJourneyStage, startLesson, startPractice, startShow, startTrial, startWorkshop, toast, work,
 } from "./main.ts";
+import { DRAFT_PIECES, WORKSHOP_PIECES, workshopCode, workshopSlots } from "../js/content/workshop.js";
+import { HostedRound, chooseTrap, copyCode, isHost, joinCode, leaveOnline, localId, online, openBoard, openRoom, startRoom } from "./online.ts";
 
 // ------------------------------------------------------------------ layout helpers
 interface Layout { lw: number; lh: number; sc: number; narrow: boolean; short: boolean; ox: number; oy: number }
@@ -49,9 +51,9 @@ function textWidth(text: string, style: string, kind?: "button" | "heading"): nu
   return ui.measureText(text, { ...(kind ? { kind } : {}), style: [style] }).width / ui.preferences().scale;
 }
 /** Text up to `width` wide: one label when it fits, else a paragraph. */
-function para(text: string, width: number, cls = "text", id?: string): void {
+function para(text: string, width: number, cls = "text", id?: string, color?: string): void {
   if (!text) return;
-  let u = ui.style(__l10nStyle(cls));
+  let u = color ? ui.style(__l10nStyle(cls), __l10nStyle({ text: { color } })) : ui.style(__l10nStyle(cls));
   if (id) u = u.id(id);
   if (textWidth(text, cls) <= width) u.label(text);
   else u.paragraph(text, Math.max(20, width));
@@ -136,7 +138,9 @@ function hud(L0: Layout): void {
     place = me.st === Sim.PSTATE.FINISH ? t("finishedN", { n: me.finishTick >= 0 ? s.finishOrder.indexOf(me.id) + 1 : "—" }) : t("placeOf", { place: pl, total: s.players.length });
     prog = s.kind === "race" ? Math.min(100, (me.progress / s.course.finishZ) * 100) : Math.min(100, (me.aliveTicks / s.timeLimit) * 100);
   }
+  if (!me && r instanceof HostedRound) place = t("spectating");
   const quota = s.kind === "survival" ? "" : t("cutoff", { n: s.quota, total: s.players.length });
+  const warning = s.course.arena?.mode === "lava" ? Course.lavaWarning(s.tick) : 0;
   const pauseW = 48;
   const centerW = Math.max(textWidth("0:00.00", "hud-clock"), textWidth(place, "hud-place")) + 2 * pad + 2;
   const rightW = Math.max(160, textWidth(quota, "hud-quota") + 2) + 2 * pad;
@@ -167,6 +171,19 @@ function hud(L0: Layout): void {
         },
       });
       if (quota) ui.style(__l10nStyle("hud-quota")).id("hud-quota").label(quota);
+      if (me && r.phase === "active") {
+        const recharge = (ticks: number): string => ticks > 0 ? (ticks / Sim.TICK_RATE).toFixed(1) : "✓";
+        para(`${t("dash")} ${recharge(me.dashCd)}  ·  ${t("shove")} ${recharge(me.shoveCd)}`, bw, "hud-quota", "hud-abilities");
+        if (s.bomb) {
+          const holder = s.players.find((p) => p.id === s.bomb!.holder);
+          para(t("bombFuse", {
+            holder: holder?.id === r.localId ? t("you") : holder?.name ?? "—",
+            time: Math.max(0, Math.ceil((s.bomb.endsAt - s.tick) / Sim.TICK_RATE)),
+          }), bw, "hud-quota", "hud-bomb", token("accent"));
+        }
+        if (warning > 0) para(t("lavaShrink"), bw, "hud-quota", "hud-lava", token("accent"));
+        if (s.gate && !s.gate.open) para(t("partnerPlates", { n: s.gate.plates.filter(Boolean).length }), bw, "hud-quota", "hud-plates", token("accent"));
+      }
     }, { style: box, width: w, spacing: 4 });
   };
   const pause = (): void => {
@@ -188,6 +205,10 @@ function hud(L0: Layout): void {
     }, { width: inner, spacing: gap });
   });
   hudH = rect.height / L0.sc;
+  if (r instanceof HostedRound && online.lost) {
+    ui.place("online-reconnecting", { anchor: "top", y: y + hudH + 8 },
+      () => para(t("onlineReconnecting"), inner, "thinking"));
+  }
   // lesson banner below the measured HUD
   const banner = bannerText();
   if (banner && app.flow === "round" && !app.overlay) {
@@ -205,7 +226,7 @@ type O = NonNullable<typeof app.overlay>;
 function overlay(L0: Layout): void {
   const o = app.overlay;
   if (!o) return;
-  const wide = o === "journey";
+  const wide = o === "journey" || o === "workshop";
   const w = Math.min(wide ? 900 : 640, L0.lw * (wide ? 0.96 : 0.94), L0.lw - 16);
   const padX = L0.narrow ? 18 : 28, padY = L0.narrow ? 16 : 24;
   const inner = w - 2 * padX;
@@ -229,7 +250,7 @@ function overlay(L0: Layout): void {
     if (o === "pause") later(resumeRound);
     else if (o === "results" || o === "showOver") later(() => endRoundTo(() => menu("modes")));
     else if (o === "modes") later(showTitle);
-    else if (o === "learn" || o === "journey" || o === "practice" || o === "challenges" || o === "show") later(() => menu("modes"));
+    else if (["learn", "journey", "practice", "challenges", "show", "online", "onlineMatch", "workshop"].includes(o)) later(() => menu("modes"));
     else if (o === "help" || o === "settings") later(backAuto);
   }
 }
@@ -247,6 +268,8 @@ function panelLabel(o: O): string {
     case "help": return t("howToPlay");
     case "results": return app.results ? app.results.headline() : "";
     case "showOver": return t("show");
+    case "online": case "onlineMatch": return t("onlineKnockout");
+    case "workshop": return t("workshop");
   }
 }
 /** The buttons that close each screen, kept outside its scroll area (always visible and clickable). */
@@ -255,6 +278,12 @@ function footer(o: O): Btn[] {
   switch (o) {
     case "modes": return [back(showTitle)];
     case "learn": case "journey": case "challenges": case "show": return [back(() => menu("modes"))];
+    case "online": return [back(() => online.board ? online.board = null : online.room ? leaveOnline() : menu("modes"))];
+    case "onlineMatch": return [{ id: "btn-leave-match", text: t("leaveRound"), act: () => menu("online") }];
+    case "workshop": return [
+      { id: "btn-workshop-race", text: t("raceCourse"), style: "btn-primary", act: startWorkshop },
+      back(() => menu("modes")),
+    ];
     case "practice": return [
       { id: "btn-prac-go", text: t("start"), style: "btn-primary", act: () => { const p = app.practice; startPractice(practiceCourses()[p.course]!.id, SKILLS[p.skill]!, BOTS[p.bots]!); } },
       back(() => menu("modes")),
@@ -296,6 +325,9 @@ function buildPanel(o: O, w: number, L0: Layout): void {
     case "help": helpPanel(w); break;
     case "results": resultsPanel(w); break;
     case "showOver": showOverPanel(w); break;
+    case "online": onlinePanel(w); break;
+    case "onlineMatch": matchPanel(w); break;
+    case "workshop": workshopPanel(w); break;
   }
   if (app.preparing || work.busy()) para(app.preparing ? t("preparingDaily") : t("thinking"), w, "thinking", "thinking");
 }
@@ -345,8 +377,8 @@ function modesPanel(w: number): void {
     ["practice", t("practice"), t("practiceSub"), () => menu("practice"), false],
     ["challenges", t("challengesH"), t("challengesSub"), () => menu("challenges"), false],
     ["show", t("show"), t("showSub"), () => menu("show"), false],
-    // The browser build's rooms belonged to its own dev server; on StarHermit the card stays disabled, as it was there.
-    ["hosted", t("hostedPlay"), t("hostedSubPlatform"), () => undefined, true],
+    ["hosted", t("onlineKnockout"), t("onlineSub"), () => menu("online"), false],
+    ["workshop", t("workshop"), t("workshopSub"), () => menu("workshop"), false],
   ];
   grid("mode-grid", cards.length, w, 150, (i, cw) => {
     const [id, title, sub, act, disabled] = cards[i]!;
@@ -401,19 +433,148 @@ function challengesPanel(w: number): void {
     const c = Content.CHALLENGES[i]!;
     card(`chal-${c.id}`, tn("challenges", c.id, c.name), tn("challengeDesc", c.id, c.desc), cw, () => startChallenge(c.id), { style: done[c.id] ? "card-done" : "card" });
   });
+  button({ id: "challenge-time-trial", text: t("timeTrial"), act: () => menu("online"), width: w });
 }
 function showPanel(w: number): void {
   heading(t("show"), w, t("showSubtitle"));
-  grid("show-grid", Content.SHOWS.length, w, 150, (i, cw) => {
-    const s = Content.SHOWS[i]!;
-    card(`show-${s.id}`, tn("shows", s.id, s.name), t("showCard", { players: s.players, rounds: s.rounds.length, quotas: s.rounds.map((r) => r.quota).join(" → ") }), cw, () => startShow(s.id));
+  const formats = [...Content.SHOWS, currentWeeklyShow()];
+  grid("show-grid", formats.length, w, 150, (i, cw) => {
+    const s = formats[i]!;
+    const slots = t("showCard", { players: s.players, rounds: s.rounds.length, quotas: s.rounds.map((r) => r.quota).join(" → ") });
+    const desc = s.id === "show-weekly" ? s.rounds.map((r) => courseName(Content.courseById(r.courseId))).join(" → ") : slots;
+    card(`show-${s.id}`, tn("shows", s.id, s.name), desc, cw, () => startShow(s.id));
   });
+  button({ id: "show-online", text: t("onlineKnockout"), act: () => menu("online"), width: w });
+}
+
+const PIECE_NAMES: Record<string, string> = { g: "gap", s: "spinner", p: "pendulum", b: "bumpers", c: "conveyor", j: "bounce" };
+function pieceName(piece: string): string {
+  return piece === "r" ? t("workshopStraight") : mechanicName(PIECE_NAMES[piece] ?? piece);
+}
+
+function workshopPanel(w: number): void {
+  const draft = app.workshop;
+  const hasCode = workshopCode(draft.slots);
+  heading(t("workshop"), w, t("workshopSub"));
+  grid("workshop-slots", draft.slots.length, w, 105, (i, cw) => {
+    const active = draft.selected === i;
+    card(`workshop-slot-${i}`, t("courseSlot", { n: i + 1 }), pieceName(draft.slots[i]!), cw,
+      () => { draft.selected = i; }, { style: active ? "card-done" : "card" });
+  });
+  flow("workshop-pieces", WORKSHOP_PIECES.map((piece) => ({
+    id: `workshop-piece-${piece}`, text: pieceName(piece), act: () => editWorkshop(piece),
+  })), w);
+  if (hasCode) para(hasCode, w, "hud-title", "workshop-share-code");
+  flow("workshop-save", [
+    { id: "btn-workshop-save", text: t("saveCourse"), act: saveWorkshop },
+    { id: "btn-workshop-copy", text: t("copyCourseCode"), act: copyWorkshop },
+  ], w);
+  draft.paste = ui.textField("workshop-import-code", draft.paste, { maxChars: 16, width: w, placeholder: t("courseCode") });
+  button({ id: "btn-workshop-import", text: t("importCourse"), act: importWorkshop, disabled: !draft.paste.trim(), width: w });
+  if (draft.feedback) para(t(draft.feedback), w, "hud-goal", "workshop-feedback",
+    token(draft.feedback === "workshopCodeInvalid" ? "danger" : "ok"));
+  const saved = platform.doc().workshop;
+  if (saved.length) {
+    para(t("savedCourses"), w, "h2");
+    flow("saved-courses", saved.map((code) => ({ id: `saved-${code}`, text: code, act: () => {
+      const slots = workshopSlots(code);
+      if (slots) draft.slots = slots;
+    } })), w);
+  }
+}
+
+function onlinePanel(w: number): void {
+  if (online.board) {
+    heading(t(online.board === "show-rank" ? "showRank" : "timeTrial"), w);
+    if (!online.boardRows) para(t("thinking"), w, "thinking");
+    else if (!online.boardRows.length) para(t("boardEmpty"), w, "dim");
+    else for (const row of online.boardRows) {
+      const score = online.board === "time-trial" ? Scoring.formatTicks(Math.round(row.score * Sim.TICK_RATE / 1000)) : String(row.score);
+      para(`#${row.rank} · ${row.displayName} · ${score}`, w, "text");
+    }
+    return;
+  }
+  const room = online.room;
+  if (room) {
+    const meta = room.metadata as { privateParty?: boolean; kind?: string; rules?: typeof online.rules } | null;
+    const trial = meta?.kind === "trial";
+    heading(t(trial ? "timeTrial" : meta?.privateParty ? "privateParty" : "onlineKnockout"), w);
+    if (room.joinCode && !trial) {
+      para(t("partyCode", { code: room.joinCode }), w, "hud-title");
+      button({ id: "btn-room-copy", text: t("copyPartyCode"), act: () => { if (copyCode()) toast(t("partyCodeCopied")); } });
+    }
+    for (const seat of room.participants) para(seat.displayName || seat.username, w, "text", `room-seat-${seat.id}`);
+    if (!trial && meta?.rules) {
+      const rule = meta.rules;
+      para(t("roomRules", { time: rule.seconds, cut: rule.cut, dive: rule.noDive ? t("noDiveRule") : t("dive") }), w, "dim");
+    }
+    if (isHost()) {
+      button({ id: "btn-start-online", text: t(trial ? "start" : "startShow"), style: "btn-primary", width: w,
+        disabled: online.pending || room.participants.length < (trial ? 1 : 2), act: startRoom });
+      if (!trial && room.participants.length < 2) para(t("needRacers"), w, "dim");
+    } else para(t("waitingForHost"), w, "dim");
+  } else {
+    heading(t("onlineKnockout"), w, t("onlineSub"));
+    if (platform.signedIn()) {
+      flow("online-room-choices", [
+        { id: "btn-public-show", text: t("publicShow"), style: "btn-primary", act: () => openRoom("public"), disabled: online.pending },
+        { id: "btn-private-party", text: t("privateParty"), act: () => openRoom("private"), disabled: online.pending },
+      ], w);
+      online.code = ui.textField("party-code", online.code, { maxChars: 24, width: w, placeholder: t("enterPartyCode") });
+      button({ id: "btn-join-code", text: t("joinWithCode"), act: joinCode, disabled: online.pending || !online.code.trim() });
+      para(t("houseRules"), w, "h2");
+      toggleRow("room-no-dive", t("noDiveRule"), online.rules.noDive, w, (value) => { online.rules.noDive = value; });
+      const times = [45, 60, 90] as const;
+      selectRow("room-time", t("roundClock"), times.indexOf(online.rules.seconds), times.map(String), w, (i) => { online.rules.seconds = times[i]!; });
+      selectRow("room-cuts", t("survivorCut"), online.rules.cut === 75 ? 1 : 0, ["50%", "75%"], w, (i) => { online.rules.cut = i ? 75 : 50; });
+    } else button({ id: "btn-online-signin", text: pt("signIn"), act: signIn });
+    para(t("timeTrial"), w, "h2", "time-trial-label");
+    if (platform.doc().trialBest) para(t("trialBest", { time: Scoring.formatTicks(platform.doc().trialBest!) }), w, "dim");
+    flow("trial-actions", [
+      { id: "btn-trial-local", text: t("practice"), act: startTrial },
+      { id: "btn-trial-online", text: t("rankedTrial"), act: () => openRoom("trial"), disabled: online.pending || !platform.signedIn() },
+    ], w);
+    flow("online-boards", [
+      { id: "btn-show-rank", text: t("showRank"), act: () => openBoard("show-rank") },
+      { id: "btn-trial-board", text: t("timeTrialBoard"), act: () => openBoard("time-trial") },
+    ], w);
+  }
+  if (online.pending) para(t("thinking"), w, "thinking");
+  if (online.error || online.lost) para(t("onlineUnavailable"), w, "dim");
+}
+
+function matchPanel(w: number): void {
+  const view = online.view;
+  if (!view) return;
+  const you = localId();
+  if (view.phase === "draft") {
+    heading(t("trapDraft"), w, t("draftGoal"));
+    para(t("draftClock", { n: view.left }), w, "hud-title");
+    const pick = view.picks[you];
+    if (pick) para(t("draftPicked", { hazard: pieceName(pick) }), w, "text");
+    else if (view.alive.includes(you)) flow("draft-picks", DRAFT_PIECES.map((piece) => ({
+      id: `btn-draft-${piece}`, text: pieceName(piece), act: () => chooseTrap(piece),
+    })), w);
+  } else if (view.phase === "between") {
+    heading(t(view.alive.includes(you) ? "qualified" : "eliminated"), w);
+    para(t("draftClock", { n: view.left }), w, "dim");
+  } else {
+    const trial = view.mode === "trial";
+    heading(t(trial ? "timeTrial" : "onlineKnockout"), w);
+    if (trial) {
+      const result = view.last?.results[you];
+      para(result?.finished ? t("trialFinish", { time: Scoring.formatTicks(result.finishTick) }) : t("trialMissed"), w, "hud-title");
+    } else for (const [i, id] of (view.standings ?? []).entries()) {
+      const racer = view.roster.find((p) => p.id === id);
+      if (racer) para(`#${i + 1} · ${racer.name}`, w, id === you ? "hud-title" : "text");
+    }
+  }
 }
 function pausePanel(w: number): void {
   heading(t("paused"), w);
   ui.column("pause-col", () => {
     button({ id: "btn-resume", text: t("resume"), style: "btn-primary", act: resumeRound, width: w });
-    button({ id: "btn-pause-retry", text: t("retryRound"), act: retryCurrent, width: w });
+    if (!(app.round instanceof HostedRound)) button({ id: "btn-pause-retry", text: t("retryRound"), act: retryCurrent, width: w });
     button({ id: "btn-pause-settings", text: t("settings"), act: () => { app.returnTo = "pause"; open("settings"); }, width: w });
     button({ id: "btn-pause-help", text: t("help"), act: () => { app.returnTo = "pause"; open("help"); }, width: w });
     button({ id: "btn-leave", text: t("leaveRound"), style: "btn-danger", act: () => endRoundTo(() => menu("modes")), width: w });
@@ -478,6 +639,8 @@ function helpPanel(w: number): void {
     { cells: [t("move"), t("moveRow", { keys: keysFor("forward", "left", "back", "right") })] },
     { cells: [t("jump"), t("jumpRow", { keys: keysFor("jump") })] },
     { cells: [t("dive"), t("diveRow", { keys: keysFor("dive") })] },
+    { cells: [t("dash"), t("dashRow", { keys: keysFor("dash") })] },
+    { cells: [t("shove"), t("shoveRow", { keys: keysFor("shove") })] },
     { cells: [t("pause"), t("pauseRow", { keys: keysFor("pause") })] },
   ], w);
   para(t("rulesCards"), w, "h2");
@@ -514,6 +677,7 @@ function resultsPanel(w: number): void {
     }),
   ], w);
   for (const key of spec.newly) para(t("achievementUnlocked", { name: tn("achievements", `${key}.0`, ACHIEVEMENTS[key]!.name) }), w, "hud-place", `ach-${key}`);
+  if (r.state.course.arena?.mode && r.state.terminal?.reason === "time") para(t("survivalTie"), w, "dim");
   if (spec.lb) para(spec.lb(), w, "text", "results-lb");
   const seed = r.def.seed;
   para(spec.replay ? (spec.replay.ok ? t("replayOk", { seed }) : t("replayBad", { reason: spec.replay.reason ?? "", seed })) : t("checkingReplay"), w, "small", "replay-line");
@@ -535,7 +699,7 @@ function showOverPanel(w: number): void {
 
 export function drawScreens(): void {
   if (!(app.overlay === "help")) { drawScreensImmediate(); return; }
-  const actions = ["left","right","forward","back","jump","dive","pause"];
+  const actions = ["left","right","forward","back","jump","dive","dash","shove","pause"];
   const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
   ui.retain!("help-screen", version, drawScreensImmediate);
 }

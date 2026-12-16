@@ -18,13 +18,14 @@ import { Rng, type Theme } from "./game.ts";
 /** sfx/manifest.json: event → sample. */
 const SAMPLES: Record<string, string> = {
   ui: "ui-click", "ui-back": "ui-back", invalid: "invalid-buzz", countdown: "countdown-beep", go: "go-whistle", jump: "jump-hop",
-  dive: "dive-whoosh", land: "land-thud", bounce: "bounce-boing", knock: "knock-hit", fall: "fall-whoosh", respawn: "respawn-sparkle",
+  dive: "dive-whoosh", dash: "dive-whoosh", land: "land-thud", bounce: "bounce-boing", knock: "knock-hit", fall: "fall-whoosh", respawn: "respawn-sparkle",
+  "bomb-pass": "countdown-beep", "bomb-burst": "knock-hit",
   checkpoint: "checkpoint-chime", finish: "finish-fanfare", out: "out-eliminated", "round-end": "round-end-sting", champion: "champion-fanfare",
   achievement: "achievement-chime",
 };
 /** audio.js caption cues per event. */
 export const CAPTIONS: Record<string, string> = {
-  invalid: "capInvalid", go: "capGo", dive: "capDive", bounce: "capBoing", knock: "capKnock", fall: "capFall", respawn: "capRespawn",
+  invalid: "capInvalid", go: "capGo", dive: "capDive", dash: "dash", bounce: "capBoing", knock: "capKnock", fall: "capFall", respawn: "capRespawn",
   checkpoint: "capCheckpoint", finish: "capFinish", out: "capOut", champion: "capChampion", achievement: "capAchievement",
 };
 const FX = 0.9, MUSIC = 0.7, AMB = 0.5;

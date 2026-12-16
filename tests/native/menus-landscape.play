@@ -18,6 +18,7 @@ end
 release KeyW
 frames 30
 expect Daily challenge —
+until 300 Replay integrity: verified deterministic
 save tc-land-results
 touch Mode select
 until 300 Choose a mode

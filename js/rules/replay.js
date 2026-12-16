@@ -20,6 +20,7 @@ export class Recorder {
       opts: {
         quota: opts && opts.quota, timeLimit: opts && opts.timeLimit,
         botSkill: opts && opts.botSkill, seedOverride: opts && opts.seedOverride,
+        noDive: opts?.noDive,
       },
       createdAtOffset: 0,
       commands: [],
@@ -32,7 +33,10 @@ export class Recorder {
     this.envelope.initialHash = hashGameState(state);
   }
   record(cmd) {
-    this.envelope.commands.push({ id: cmd.id, playerId: cmd.playerId, tick: cmd.tick, mx: cmd.mx, mz: cmd.mz, jump: cmd.jump, dive: cmd.dive });
+    this.envelope.commands.push({
+      id: cmd.id, playerId: cmd.playerId, tick: cmd.tick, mx: cmd.mx, mz: cmd.mz,
+      jump: cmd.jump, dive: cmd.dive, ...(cmd.dash ? { dash: true } : {}), ...(cmd.shove ? { shove: true } : {}),
+    });
   }
   tickHash(state) {
     if (state.tick % HASH_INTERVAL === 0) {

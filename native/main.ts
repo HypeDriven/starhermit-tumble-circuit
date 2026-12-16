@@ -29,8 +29,11 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { applyTokens, initStyles } from "./style.ts";
 import * as work from "./work.ts";
+import { HostedRound, leaveOnline, online, setViewListener, type RaceView } from "./online.ts";
+import { TRIAL_COURSE_ID } from "../js/session/authority.js";
+import { DEFAULT_WORKSHOP, workshopCode, workshopCourse, workshopSlots } from "../js/content/workshop.js";
 
-export type Overlay = "title" | "modes" | "learn" | "journey" | "practice" | "challenges" | "show" | "pause" | "settings" | "help" | "results" | "showOver" | null;
+export type Overlay = "title" | "modes" | "learn" | "journey" | "practice" | "challenges" | "show" | "pause" | "settings" | "help" | "results" | "showOver" | "online" | "onlineMatch" | "workshop" | null;
 /** The achievement set (js/content/achievements.js). */
 export const ACHIEVEMENTS = ACH as Record<string, { name: string; desc: string }>;
 /** Legal-action refusal reasons (sim.js) → string keys. */
@@ -42,7 +45,9 @@ type Ctx =
   | { kind: "daily"; date: string }
   | { kind: "practice"; courseId: string; skill: number; bots: number }
   | { kind: "challenge"; ch: Challenge }
-  | { kind: "show"; def: ShowDef };
+  | { kind: "show"; def: ShowDef }
+  | { kind: "workshop" }
+  | { kind: "trial" };
 export interface ResultsSpec {
   headline: () => string; me: PlayerResult; res: RoundResult; next: { label: () => string; fn: () => void } | null;
   replay: { ok: boolean; reason?: string } | null; lb: (() => string) | null; newly: string[];
@@ -73,6 +78,7 @@ export const app = {
   countHide: 0,
   preparing: null as string | null,
   streak: 0,
+  workshop: { slots: DEFAULT_WORKSHOP, selected: 0, paste: "", feedback: "" },
 };
 let steps = 0; // fixed steps (60 Hz) since start
 export const now = (): number => steps / 60;
@@ -155,7 +161,7 @@ export function backAuto(): void {
 }
 
 // ------------------------------------------------------------------ round lifecycle (app.js startRound …)
-interface StartOpts { bots?: number; botSkill?: number; quota?: number; roster?: Any[]; lesson?: Lesson; mods?: Any; goal?: Any; goalText?: () => string; seedOverride?: number; timeLimit?: number }
+interface StartOpts { bots?: number; botSkill?: number; quota?: number; roster?: Any[]; lesson?: Lesson; mods?: Any; goal?: Any; goalText?: () => string; seedOverride?: number; timeLimit?: number; noDive?: boolean }
 function startRound(def: Def, opts: StartOpts = {}): void {
   const botCount = opts.bots != null ? opts.bots : 7;
   const roster = opts.roster || Round.buildRoster(profileName(), Round.PALETTE[0]!, botCount, def.seed % 23);
@@ -165,7 +171,7 @@ function startRound(def: Def, opts: StartOpts = {}): void {
   app.round = new Round.LocalRound(def, roster, {
     quota: opts.quota != null ? opts.quota : Math.max(1, Math.ceil((botCount + 1) / 2)),
     botSkill: opts.botSkill != null ? opts.botSkill : 0.55,
-    seedOverride: opts.seedOverride, lesson: opts.lesson, mods: opts.mods, goal: opts.goal, timeLimit: opts.timeLimit,
+    seedOverride: opts.seedOverride, lesson: opts.lesson, mods: opts.mods, goal: opts.goal, timeLimit: opts.timeLimit, noDive: opts.noDive,
   });
   app.results = null;
   app.resultsAt = 0;
@@ -186,6 +192,9 @@ function startRound(def: Def, opts: StartOpts = {}): void {
 export function goalText(): string {
   const r = app.round;
   if (!r) return "";
+  if (r.state.gate) return t(r.state.gate.open ? "partnerGateOpen" : "partnerGateGoal");
+  const mode = r.state.course.arena?.mode;
+  if (mode) return tn("arenaGoals", mode, t("goalSurvive"));
   if (app.goal) return app.goal();
   return r.state.kind === "survival" ? t("goalSurvive") : t("goalReach", { n: r.state.quota });
 }
@@ -200,6 +209,7 @@ function stepText(lesson: Lesson, step: { id: string; text: string }): string {
   return lessonText(lesson.id + "." + step.id, step.text).replace("{move}", t("moveKeys")).replace("{jump}", t("jumpKeys")).replace("{dive}", t("diveKeys"));
 }
 function leaveRound(): void {
+  if (online.room || online.pending) leaveOnline();
   app.round = null;
   app.show = null;
   app.ctx = null;
@@ -207,6 +217,42 @@ function leaveRound(): void {
   app.preparing = null;
   work.cancelAll();
 }
+let hostedPhase: RaceView["phase"] | null = null;
+let hostedHeat = -1;
+setViewListener((view) => {
+  let round = app.round;
+  if (!(round instanceof HostedRound) || view.heat !== hostedHeat) {
+    round = new HostedRound(view.def, view);
+    app.round = round;
+    hostedHeat = view.heat;
+    hostedPhase = null;
+    app.ctx = null;
+    app.flow = "round";
+    app.youDefault = false;
+    app.goal = null;
+    app.results = null;
+    app.resultsAt = 0;
+    attract = false;
+    render.buildCourse(round.state.course, round.def.theme || "cumulus");
+    render.ensurePlayers(round.state.players);
+    render.snapCamera(round.state, round.localId);
+    audio.setTheme(Themes.themeById(round.def.theme || "cumulus"));
+    audio.setPaused(false);
+  } else round.receive(view);
+  if (view.phase !== hostedPhase) {
+    hostedPhase = view.phase;
+    if (view.phase === "countdown" || view.phase === "racing") open(null);
+    else open("onlineMatch");
+    if (view.phase === "finished" && view.mode === "trial") {
+      const result = view.last?.results[round.localId];
+      if (result?.finished) saveTrial(result.finishTick);
+    }
+  }
+  if (view.phase === "countdown") {
+    const count = String(Math.max(1, view.left));
+    if (app.countdown !== count) { app.countdown = count; sound("countdown"); }
+  }
+});
 export function endRoundTo(fn: () => void): void { leaveRound(); fn(); }
 export function pauseRound(auto = false): void {
   const r = app.round;
@@ -253,6 +299,17 @@ function handleRoundEvent(e: Ev): void {
       if (e.t === "checkpoint" && e.p === r.localId) announce(t("checkpointOf", { cp: e.cp!, of: e.of! }));
       if (e.t === "finish" && e.p === r.localId) announce(t("finishedPlace", { place: e.place! }));
       if (e.t === "out" && e.p === r.localId) announce(t("youAreOut"), true);
+      if (e.t === "shove" && e.p === r.localId && e.target) {
+        const rival = r.state.players.find((p) => p.id === e.target);
+        if (rival) {
+          const message = t("shoveHit", { name: rival.name });
+          announce(message, true);
+          toast(message, 1400);
+        }
+      }
+      if (e.t === "bomb-pass" && e.target === r.localId) {
+        announce(t("bombOnYou"), true);
+      }
   }
 }
 
@@ -302,6 +359,60 @@ export function startPractice(courseId: string, skill: number, bots: number): vo
   setCtx({ kind: "practice", courseId, skill, bots }, () => startPractice(courseId, skill, bots));
   startRound(def, { bots, botSkill: skill, quota: Math.max(1, Math.ceil((bots + 1) / 2)), goalText: () => t("goalPractice") });
 }
+export function startWorkshop(): void {
+  const def = workshopCourse(app.workshop.slots) as Def | null;
+  if (!def) return;
+  leaveRound();
+  setCtx({ kind: "workshop" }, startWorkshop);
+  startRound(def, { bots: 0, quota: 1 });
+}
+export function editWorkshop(piece: string): void {
+  const { slots, selected } = app.workshop;
+  const next = workshopSlots(slots.slice(0, selected) + piece + slots.slice(selected + 1));
+  if (next) {
+    app.workshop.slots = next;
+    app.workshop.feedback = "";
+  }
+}
+export function importWorkshop(): void {
+  const slots = workshopSlots(app.workshop.paste);
+  if (!slots) { workshopFeedback("workshopCodeInvalid"); return; }
+  app.workshop.slots = slots;
+  app.workshop.paste = "";
+  saveWorkshop();
+}
+export function saveWorkshop(): void {
+  const code = workshopCode(app.workshop.slots);
+  if (!code) return;
+  const codes = platform.doc().workshop;
+  platform.doc().workshop = [code, ...codes.filter((entry) => entry !== code)].slice(0, 16);
+  platform.persist();
+  workshopFeedback("workshopSaved");
+}
+export function copyWorkshop(): void {
+  const code = workshopCode(app.workshop.slots);
+  if (code) {
+    try { clipboard.writeText(code); workshopFeedback("workshopCopied"); } catch { announce(code); }
+  }
+}
+function workshopFeedback(key: string): void {
+  app.workshop.feedback = key;
+  announce(t(key), key === "workshopCodeInvalid");
+}
+export function startTrial(): void {
+  const def = Content.courseById(TRIAL_COURSE_ID);
+  if (!def) return;
+  leaveRound();
+  setCtx({ kind: "trial" }, startTrial);
+  startRound({ ...def, soloTrial: true }, { bots: 0, quota: 1, timeLimit: Sim.TICK_RATE * 50, goalText: () => t("trialGoal") });
+}
+function saveTrial(ticks: number): void {
+  const doc = platform.doc();
+  if (!doc.trialBest || ticks < doc.trialBest) {
+    doc.trialBest = ticks;
+    platform.persist();
+  }
+}
 export function startChallenge(id: string): void {
   const ch = Content.CHALLENGES.find((c) => c.id === id);
   if (!ch) return;
@@ -314,13 +425,16 @@ export function startChallenge(id: string): void {
   });
 }
 export function startShow(showId: string): void {
-  const def = Content.SHOWS.find((s) => s.id === showId);
+  const def = showId === "show-weekly" ? currentWeeklyShow() : Content.SHOWS.find((s) => s.id === showId);
   if (!def) return;
   leaveRound();
   const roster = Round.buildRoster(profileName(), Round.PALETTE[0]!, def.players - 1, 7);
   app.show = Show.createShow(def, roster);
   app.showYouDefault = !platform.signedIn();
   playShowRound(def);
+}
+export function currentWeeklyShow(): ShowDef {
+  return Content.weeklyShow(new Date(platform.nowMs()));
 }
 function playShowRound(def: ShowDef): void {
   const show = app.show;
@@ -429,13 +543,18 @@ function showResults(): void {
     } else next = { label: () => t("retry"), fn: () => startJourneyStage(n) };
   } else if (c?.kind === "show") {
     headline = () => (me.qualified ? t("qualified") : t("eliminated"));
+  } else if (c?.kind === "workshop" || c?.kind === "trial") {
+    headline = () => me.finished ? t("finishedN", { n: me.place }) : t("trialMissed");
+    if (c.kind === "trial" && me.finished) saveTrial(me.finishTick);
+    next = c.kind === "workshop" ? { label: () => t("workshop"), fn: () => menu("workshop") }
+      : { label: () => t("timeTrial"), fn: () => menu("online") };
   } else {
     headline = () => (me.finished ? t("finishedN", { n: me.place }) : t("placedN", { n: me.place }));
   }
   platform.persist();
   const spec: ResultsSpec = { headline, me, res, next, replay: null, lb: null, newly };
   // Signed in only: every finished local round except lessons posts the total to the high-score board.
-  if (platform.signedIn() && !r.lesson) {
+  if (platform.signedIn() && !r.lesson && c?.kind !== "trial" && c?.kind !== "workshop") {
     spec.lb = () => pt("leaderboardPosting");
     void platform.postScore(Math.max(0, me.total)).then((p) => {
       spec.lb = () => (!p.posted ? pt("leaderboardNotPosted") : p.rank ? pt("leaderboardRank", { rank: p.rank }) : pt("leaderboardPosted"));
@@ -459,7 +578,8 @@ export function invite(): void {
 }
 
 // ------------------------------------------------------------------ input (keys, pads, the touch stick and buttons)
-let jumpLatch = false, diveLatch = false;
+const raceButtons = ["jump", "dive", "dash", "shove"] as const;
+const pressedButtons = new Set<string>();
 onAction((e) => {
   if (!e.pressed || ui.capturingKeys()) return;
   if (e.action === "pause") {
@@ -471,34 +591,38 @@ onAction((e) => {
   }
   if (!inRound() || app.overlay) return;
   ui.setFocus(null); // keys play the round, not the HUD's Pause button
-  if (e.action === "jump") jumpLatch = true;
-  if (e.action === "dive") diveLatch = true;
+  if (raceButtons.some((action) => action === e.action)) pressedButtons.add(e.action);
 });
 /** app.js readMoveInput / readActionInput: keys, the pad's stick or the touch stick (the keyboard's back is 0.6). */
 function sampleInput(): Any {
   const v = (a: string): number => { try { return value(a); } catch { return 0; } };
-  let mx = v("right") - v("left");
+  // The follow camera looks along +Z, so screen-right is negative world X.
+  let mx = v("left") - v("right");
   const back = v("back");
   let mz = v("forward") - (back >= 0.999 ? 0.6 : back);
   const m = Math.hypot(mx, mz);
   if (m > 1) { mx /= m; mz /= m; }
-  const jump = isDown("jump") || jumpLatch, dive = isDown("dive") || diveLatch;
-  jumpLatch = false; diveLatch = false;
-  return { mx, mz, jump, dive, forwardHeld: mz > 0.5 };
+  const buttons = Object.fromEntries(raceButtons.map((action) => [action, isDown(action) || pressedButtons.has(action)]));
+  pressedButtons.clear();
+  return { mx, mz, ...buttons, forwardHeld: mz > 0.5 };
 }
 let touchKey = "";
 function touchControls(): void {
-  const want = inRound() && !app.overlay;
+  const want = inRound() && !app.overlay && (!(app.round instanceof HostedRound) || online.view?.alive.includes(app.round.localId));
   const lh = platform.options.leftHanded;
-  const key = want ? `${lh}:${t("jump")}:${t("dive")}` : "";
+  const dive = app.round?.legal()?.dive?.reason !== "disabled by challenge";
+  const key = want ? `${lh}:${dive}:${raceButtons.map((action) => t(action)).join(":")}` : "";
   if (key === touchKey) return;
   touchKey = key;
   if (!want) { setTouchControls(null); return; }
-  const stickAt = lh ? "bottom-right" : "bottom-left", btnAt = lh ? "bottom-left" : "bottom-right";
+  const stickAt: "bottom-left" | "bottom-right" = lh ? "bottom-right" : "bottom-left";
+  const btnAt: "bottom-left" | "bottom-right" = lh ? "bottom-left" : "bottom-right";
   setTouchControls([
     { kind: "stick", up: "forward", down: "back", left: "left", right: "right", anchor: stickAt, offset: [83, 83], radius: 55 },
-    { kind: "button", action: "jump", label: t("jump").slice(0, 16), anchor: btnAt, offset: [54, 150], radius: 42 },
-    { kind: "button", action: "dive", label: t("dive").slice(0, 16), anchor: btnAt, offset: [54, 60], radius: 42 },
+    { kind: "button", action: "jump", label: t("jump").slice(0, 16), anchor: btnAt, offset: [54, 150], radius: 39 },
+    ...(dive ? [{ kind: "button" as const, action: "dive", label: t("dive").slice(0, 16), anchor: btnAt, offset: [54, 60] as [number, number], radius: 39 }] : []),
+    { kind: "button", action: "dash", label: t("dash").slice(0, 16), anchor: btnAt, offset: [136, 150], radius: 38 },
+    { kind: "button", action: "shove", label: t("shove").slice(0, 16), anchor: btnAt, offset: [136, 60], radius: 38 },
   ]);
 }
 
@@ -587,7 +711,10 @@ onUpdate((dt) => {
 });
 onRender(__l10nRender(() => {
   const f = frame();
-  if (app.round) render.render(app.round.state, app.round.localId, frameDt, f.width, f.height);
+  if (app.round) {
+    const state = app.round instanceof HostedRound ? app.round.visual(frameDt) : app.round.state;
+    render.render(state, app.round.localId, frameDt, f.width, f.height);
+  }
   else if (attract) { attractT += frameDt; render.renderAttract(attractT, frameDt, f.width, f.height); }
   drawScreens();
   afterRender(flushAnnouncements); // queued after this frame's presses (later)

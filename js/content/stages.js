@@ -313,6 +313,15 @@ export const ARENAS = [
     par: 60 * 50, timeLimit: 60 * 80, segments: [],
     arena: { r: 10, arms: 2, omega: 0.015, accel: 0.000002, second: true },
   },
+  ...[
+    ['arena-bomb', 'Hot Potato', 'dawn', 571, 'bomb', 8.8, 42],
+    ['arena-lava', 'Cinder Ring', 'storm', 572, 'lava', 10, 48],
+    ['arena-projectile', 'Crossfire', 'aurora', 573, 'projectile', 10, 36],
+  ].map(([id, name, theme, seed, mode, r, seconds]) => ({
+    type: 'arena', id, version: 1, name, kind: 'survival', theme, seed,
+    width: r * 2, mechanics: [mode], par: 60 * seconds, timeLimit: 60 * seconds,
+    segments: [], arena: { r, mode, arms: 1, omega: 0.012, accel: 0.000001 },
+  })),
 ];
 
 // ---------------------------------------------------------------------------
@@ -342,6 +351,9 @@ export const SHOW_COURSES = [
     seg('run', 8), seg('gaps', 14, { gaps: [[7, 3.5]] }), seg('pendulum', 16, { count: 2, omega: 0.032, checkpoint: true }),
     seg('weave', 14, { count: 2, omega: 0.034 }), seg('spinner', 14, { omega: 0.028, count: 2, reverse: true }), seg('run', 8),
   ]),
+  makeCourse('show-partner-gate', 'cumulus', 610, ['partner'], [
+    seg('run', 20), seg('bounce', 10, { x: 0, power: 10.5 }), seg('run', 9),
+  ], { timeLimit: 60 * 70, extra: { name: 'Partner Gate', partnerGate: { x: 2.8, plateZ: 13, doorZ: 15, radius: 1.23, holdTicks: 24 } } }),
 ];
 
 export const SHOWS = [
@@ -363,6 +375,25 @@ export const SHOWS = [
     ],
   },
 ];
+
+const WEEK_MS = 7 * 86400000;
+const MONDAY_EPOCH = 4 * 86400000; // Monday, January 5, 1970, UTC
+const WEEKLY_OPENERS = ['show-ridge', 'show-shunt', 'show-ferry', 'show-hammers'];
+const WEEKLY_ARENAS = ['arena-bomb', 'arena-lava', 'arena-projectile'];
+
+export function weeklyShow(date) {
+  const week = Math.floor((date.getTime() - MONDAY_EPOCH) / WEEK_MS);
+  const start = new Date(MONDAY_EPOCH + week * WEEK_MS).toISOString().slice(0, 10);
+  const order = WEEKLY_ARENAS.map((_, i) => WEEKLY_ARENAS[((week + i) % 3 + 3) % 3]);
+  return {
+    type: 'show', id: 'show-weekly', version: 1, name: 'Weekly Show', week: start,
+    players: 10, botSkill: 0.58,
+    rounds: [
+      { courseId: WEEKLY_OPENERS[(week % 4 + 4) % 4], quota: 7 },
+      ...order.map((courseId, i) => ({ courseId, quota: [5, 3, 1][i] })),
+    ],
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Challenges: constrained goals on altered layouts / restricted tools

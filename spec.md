@@ -1,6 +1,6 @@
 # Tumble Circuit — Product and Game Specification
 
-**Document status:** running specification of the game as shipped on the StarHermit engine (1.55.0, host API minor 55).
+**Document status:** running specification of Tumble Circuit on StarHermit 1.62.0 (host API minor 62).
 **Game index:** 100  
 **Genre:** Realtime obstacle race  
 **Players:** 2–32 players as specified by playlist  
@@ -31,11 +31,11 @@ The rules engine must represent legal actions independently from rendering. It m
 
 ### Core loop
 
-The repeated loop is: **run, jump, dive, recover, pass checkpoints, and qualify before the cutoff**. Input is locked only during the shortest non-interruptible resolution phase. Cosmetic animation may continue after the logical state is ready, but skip/fast-forward must settle every object into the exact deterministic end state.
+Run, jump, dive, dash through openings and pass checkpoints before the cutoff. Dash gives a short burst in the facing direction with a 1.5-second cooldown. Shove pushes a nearby rival within a forward cone and has a separate cooldown. The HUD shows both recharges.
 
 ### Scoring and victory
 
-Authoritative checkpoints determine qualification; finals use finish order or survival time. Results show a component breakdown rather than one unexplained total. Store integers for score and simulation units; format values only in presentation. Ties use, in order: primary objective completion, fewer invalid actions, lower authoritative elapsed time, then stable session identifier.
+Authoritative checkpoints determine qualification. Finals use finish order or survival time. In Hot Potato, Cinder Ring and Crossfire, survivors tied at the time limit rank by distance from the center. Results show a component breakdown. Other ties use objective completion, invalid actions, falls and a stable session identifier.
 
 ### Modes
 
@@ -44,8 +44,10 @@ Authoritative checkpoints determine qualification; finals use finish order or su
 - **Daily:** one shared seed and ruleset per UTC day, synchronized to platform time.
 - **Practice:** selectable difficulty, restart, undo where rules permit, and no effect on competitive rating.
 - **Challenge:** constrained goals such as move limits, speed targets, altered layouts, or restricted tools.
-- **Show:** elimination rounds against AI racers (Quick Show 12, Grand Circuit 16) ending in a survival-arena final.
-- **Hosted play:** not available. The browser build ran rooms only on its own dev server (custom `/ws`), never on StarHermit; the Modes card stays disabled with "not available on this platform", as it was on-platform.
+- **Show** runs Quick Show and Grand Circuit against AI. Weekly Show changes every Monday UTC and rotates a qualifying race and three survival arenas. Pass the Hot Potato bomb by touching a rival, move inward as the Cinder Ring contracts, and dodge telegraphed shots and sweeping beams in Crossfire.
+- **Online Knockout** matches up to eight humans in public shows or up to four in a code-only private party. The host can disable Dive, set each heat to 45, 60 or 90 seconds, and choose the fraction of racers who advance. Two racers hold separate plates together to open Partner Gate. Each eligible racer picks an obstacle for the next heat in Trap Draft.
+- **Course Workshop** lets players arrange six obstacles or straight sections, save courses, and share them as short codes. An imported course runs under the same rules and can be saved locally or synced with progress.
+- **Time Trial** offers a solo race with a 50-second cutoff. Practice keeps personal bests. The hosted trial records elapsed time on its own global board.
 
 ### Difficulty and content generation
 
@@ -94,7 +96,7 @@ The Three.js canvas fills the game region but is never the only UI. Menus, text,
 ### Input
 
 - Pointer/touch: raycast only against explicit interaction layers; use pointer capture for drags; cancel safely on lost capture.
-- Touch: distinguish tap, drag, and camera gesture by distance/time thresholds; never require multi-touch for core play. During a round the runtime draws a movement stick (bottom left; bottom right with left-handed touch controls) and Jump / Dive buttons on the other side; the title shows touch instructions on touch devices. The lesson banner sits below the measured HUD and carries the instruction once (the HUD shows a short goal line).
+- During a round, touch uses a movement stick and Jump, Dive, Dash and Shove. Left-handed mode mirrors the controls. The lesson banner sits below the HUD. Releasing the movement stick keeps the last facing direction so a player can Dash or Shove with one finger.
 - Keyboard: directional navigation among legal targets, confirm, cancel, pause, undo/hint where valid, and camera reset.
 - Gamepad: focus navigation, primary/secondary actions, pause, and remappable axes/buttons.
 - Prevent accidental double commits with action identifiers, not arbitrary long debounce timers. Provide visible drag origin, target preview, and invalid-action explanation.
@@ -122,7 +124,7 @@ Post effects are the runtime's: GTAO (`renderer.ao`), bloom, a display-space col
 
 ### Graphics tiers (native/quality.ts)
 
-The runtime's quality tier picks the browser build's preset rows and budgets (`js/render/gfx.js`): Low (Lambert, no shadows, no post, no anti-aliasing, plain surfaces, static background), Balanced (Standard, 1024² shadows, bloom, grade, FXAA, reflections, detailed surfaces), High (Physical clear-coat, 2048², AO, SMAA), Ultra (4096², high AO, MSAA, 1.5× segments, 512 px textures). Burst sparks scale with the hardware level within a tier (≤ 2×). Auto, render scale, adaptive resolution, the frame-rate limit and readout are the runtime's Options; the old per-category overrides are not offered.
+The runtime's quality tier picks the browser build's preset rows and budgets (`js/render/gfx.js`): Low (Lambert, no shadows, no post, no anti-aliasing, plain surfaces, static background), Balanced (Standard, 1024² shadows, bloom, grade, FXAA, reflections, detailed surfaces), High (Physical clear-coat, 2048², AO, SMAA), Ultra (4096², high AO, MSAA, 1.5× segments, 512 px textures). Burst sparks scale with the hardware level within a tier (≤ 2×). Options offers Auto and Custom graphics. Custom can lower Shadows, Anti-aliasing, Ambient occlusion, Bloom and Color grading alongside render scale and adaptive resolution. The device profile stores the selection.
 
 ### Audio (native/audio.ts)
 
@@ -130,7 +132,7 @@ The authored one-shots (`sfx/*.opus`) per game event, the 2 s low-passed noise a
 
 ## 5. Technical architecture
 
-- `starhermit.txt`: `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`; actions `left right forward back jump dive pause` with keyboard and gamepad defaults (left stick / D-pad run, South jumps, East/West dive, Start pauses).
+- `starhermit.txt` declares engine 1.55, platform, storage and clipboard. Keyboard defaults include E for Dash and F for Shove. Right and left shoulder buttons are the gamepad equivalents.
 - `js/rules`, `js/content`, `js/session/round.js`, `js/rules/show.js`, `js/platform/store.js`: the browser build's pure modules, shared with the node tests (only change: a JSON clone instead of `structuredClone` in `daily.js`).
 - `native/main.ts`: round lifecycle — one 60 Hz rules tick per fixed step (deterministic), the 3-2-1 countdown, input sampled into the round each step, pause / resume / retry / leave, lessons, Journey, Daily, Practice, Challenges, Shows, results, achievements, leaderboard posting, announcements.
 - `native/work.ts` + `native/work-worker.js`: a `starhermit:script` worker for the Daily's validated course (the offline probe bot, up to eight candidates) and the results screen's replay check (the round re-simulated); the panel shows "Preparing today's course…" / "Replay integrity: checking…" meanwhile. Without a worker the job runs on the game thread.
@@ -149,14 +151,13 @@ Every course is seeded; the sim runs on fixed steps with deterministic math, ide
 - Save: `starhermit:storage` saves (schema 1) hold the browser build's progression document (journey, lessons, challenges, dailies, achievements, stats); conflicts merge with `mergeSaves`. The browser build's cloud slot (`game:<slug>`, the checksummed document) is read as the foreign save, merged in and replaced once; its palette / camera / shake / captions / left-handed values are adopted.
 - Game options (engine settings, synced): colour palette, camera (follow / far), camera shake, captions, left-handed touch controls. The old settings-KV keys are adopted when unset, then removed. Volumes, graphics, language, reduced motion, high contrast and text size are the runtime's Options (Settings links them and key bindings).
 - Signed in: the title shows "Playing as <name> · <sync state>", Invite a friend copies the invite link; guests see Sign in with StarHermit.
-- Leaderboard: when signed in, every finished local round except lessons posts the player's total (≥ 0) through `score-script.js` (a practice session, range-checked 0–20,000, `high-score` board); results show the rank or "Score posted…" / "Score not posted…". Solo scores are range-checked only. The Daily's UTC day follows the platform clock (`serverNow`), falling back to the device.
-- Hosted play: none (see Modes). No room or session other than the score post is used.
+- The signed-in high score board accepts range-checked local results from Journey, Daily, Practice, Challenge and Show. Hosted matches use `score-script.js`, built from the shared rules by `npm run authority`. The server advances the simulation, checks room membership and owns placement and timing. Public show finishes post to Show rank. Ranked trials post their best elapsed milliseconds to Time Trial. The Daily and Weekly dates use platform time with a device-clock fallback.
 
 ## 7. Controls
 
-- Keyboard: W/↑ forward, S/↓ back (60 %), A/← D/→ steer, Space/K jump, Shift/L dive, Esc/P pause; all rebindable in Options.
-- Gamepad: left stick / D-pad, South jump, East or West dive, Start pause.
-- Touch: the runtime's movement stick plus Jump and Dive buttons during a round (mirrored for left-handed play); menus by tap. The scene itself takes no taps.
+- Keyboard uses W/↑, S/↓, A/← and D/→ to steer, Space/K to jump, Shift/L to dive, E to dash, F to shove and Esc/P to pause. Controls are rebindable in Options.
+- Gamepad uses left stick or D-pad, South to jump, East or West to dive, right shoulder to dash, left shoulder to shove and Start to pause.
+- The touch stick and action buttons mirror for left-handed play.
 
 ## 8. Checks (`npm test`)
 
@@ -168,7 +169,6 @@ Every course is seeded; the sim runs on fixed steps with deterministic math, ide
 
 ## Known limitations
 
-- Hosted rooms are not available (dev-server only in the browser build).
 - Bloom is threshold-based rather than glow-masked (see Scene).
 - Guests' old browser localStorage progress cannot migrate; signed-in cloud saves do.
 
@@ -180,9 +180,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the WebGPU-only StarHermit 1.55.0 web runtime. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime with WebGPU and WebGL 2 fallback. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -192,4 +192,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+API 56 allows the browser game worker to start the Daily preparation and replay verification worker. Auto graphics uses device render timings where supported and opens at a matching device recommendation when available. Options › Online offers the performance sharing preference.

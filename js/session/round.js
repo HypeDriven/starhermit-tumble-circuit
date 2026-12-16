@@ -22,7 +22,7 @@ export class LocalRound {
     this.goal = opts.goal || null;
     this.state = createState(def, roster, {
       quota: opts.quota != null ? opts.quota : 1,
-      botSkill: opts.botSkill, timeLimit: opts.timeLimit, seedOverride: opts.seedOverride,
+      botSkill: opts.botSkill, timeLimit: opts.timeLimit, seedOverride: opts.seedOverride, noDive: opts.noDive,
     });
     if (this.mods.noDive) {
       // diving removed from the legal action set for this challenge
@@ -35,8 +35,8 @@ export class LocalRound {
     this.phase = 'countdown';
     this.cdLeft = COUNTDOWN_TICKS;
     this.accum = 0;
-    this.localInput = { mx: 0, mz: 0, jump: false, dive: false };
-    this.prevJump = false; this.prevDive = false;
+    this.localInput = { mx: 0, mz: 0, jump: false, dive: false, dash: false, shove: false };
+    this.prevButtons = {};
     this.paused = false;
     this.result = null;
     this.drainedEvents = [];
@@ -101,16 +101,14 @@ export class LocalRound {
     const inp = { mx: this.localInput.mx, mz: this.localInput.mz };
     const la = this.legal();
     // edge-triggered buttons, gated by the same legal-action API as hints
-    if (this.localInput.jump && !this.prevJump) {
-      if (la.jump.ok) inp.jump = true;
-      else if (la.canInput) this.invalidFlash = la.jump.reason || 'jump unavailable';
+    for (const action of ['jump', 'dive', 'dash', 'shove']) {
+      const pressed = this.localInput[action];
+      if (pressed && !this.prevButtons[action]) {
+        if (la[action].ok) inp[action] = true;
+        else if (la.canInput) this.invalidFlash = la[action].reason || `${action} unavailable`;
+      }
+      this.prevButtons[action] = pressed;
     }
-    if (this.localInput.dive && !this.prevDive) {
-      if (la.dive.ok) inp.dive = true;
-      else if (la.canInput) this.invalidFlash = la.dive.reason || 'dive unavailable';
-    }
-    this.prevJump = this.localInput.jump;
-    this.prevDive = this.localInput.dive;
     if (!la.move.ok) { inp.mx = 0; inp.mz = 0; }
     if (p && !p.eliminated && p.st !== PSTATE.FINISH) {
       const cmd = makeCommand(this.localId, s.tick + 1, inp, 'local');

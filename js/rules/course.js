@@ -31,18 +31,29 @@ export function buildCourse(def) {
     platforms: [], movers: [], obstacles: [], zones: [], checkpoints: [],
     finishZ: 0, length: 0, spawn: { x: 0, y: 0, z: 2 },
     arena: null, buildCounter: ++courseCounter,
+    partnerGate: def.partnerGate ? { ...def.partnerGate } : null,
   };
 
   if (course.kind === 'survival') {
     const r = (def.arena && def.arena.r) || 9;
-    course.arena = { r, cx: 0, cz: 0 };
+    course.arena = { r, cx: 0, cz: 0, mode: def.arena?.mode };
     course.platforms.push({ x0: -r, x1: r, z0: -r, z1: r, y: 0, disc: true, r });
     const arms = (def.arena && def.arena.arms) || 1;
-    course.obstacles.push({
+    if (course.arena.mode !== 'bomb' && course.arena.mode !== 'projectile') course.obstacles.push({
       kind: 'spinner', cx: 0, cz: 0, h: 0.55, L: r - 0.4, barR: 0.42,
       omega: (def.arena && def.arena.omega) || 0.016, phase: 0, arms,
       accel: (def.arena && def.arena.accel) || 0.0000022, omegaMax: 0.05,
     });
+    if (course.arena.mode === 'projectile') {
+      for (let i = 0; i < 7; i++) {
+        course.obstacles.push({
+          kind: i >= 5 ? 'beam' : 'projectile',
+          axis: i % 2 ? 'x' : 'z', from: i % 3 === 0 ? -1 : 1, edge: r + 0.8,
+          lane: i >= 5 ? 0 : (i - 2) * 2.4, phase: i * 31, period: 190 - i * 5,
+          r: i >= 5 ? 0.53 : 0.59, h: i >= 5 ? 0.34 : 0.8,
+        });
+      }
+    }
     if (def.arena && def.arena.second) {
       // overhead bar: safe to run under, punishes mistimed jumps
       course.obstacles.push({
@@ -231,13 +242,35 @@ export function spinnerOmega(ob, tick) {
   return Math.max(w, ob.omegaMax); // omegaMax negative
 }
 
+export function arenaSafeRadius(arena, tick) {
+  if (arena.mode !== 'lava') return arena.r;
+  const drops = Math.max(0, Math.min(6, Math.floor((tick - 300) / 300)));
+  return arena.r * (1 - drops * 0.105);
+}
+
+export function lavaWarning(tick) {
+  const next = Math.floor(tick / 300 + 1) * 300;
+  return next >= 600 && next <= 2100 && next - tick <= 100 ? next - tick : 0;
+}
+
+export function projectileTransform(ob, tick) {
+  const age = ((tick - ob.phase) % ob.period + ob.period) % ob.period;
+  const visible = age < 112;
+  const warning = age < 26;
+  const travel = ob.from * ob.edge * (1 - 2 * clamp((age - 26) / 85, 0, 1));
+  return ob.axis === 'x'
+    ? { x: travel, z: ob.lane, visible, warning }
+    : { x: ob.lane, z: travel, visible, warning };
+}
+
 // Ground query: highest platform top under (x,z) at tick. Returns
 // { y, mover|null, belt } or null when over a void.
 export function groundAt(course, x, z, tick) {
   let best = null;
   for (const p of course.platforms) {
     if (p.disc) {
-      if (dist2(x, z, course.arena.cx, course.arena.cz) > p.r * p.r) continue;
+      const radius = arenaSafeRadius(course.arena, tick);
+      if (dist2(x, z, course.arena.cx, course.arena.cz) > radius * radius) continue;
     } else if (x < p.x0 || x > p.x1 || z < p.z0 || z > p.z1) continue;
     if (!best || p.y > best.y) best = { y: p.y, mover: null, belt: !!p.belt, finish: !!p.finish };
   }
@@ -264,6 +297,17 @@ export function zoneAt(course, kind, x, z) {
 // px,py,pz is the player's center (capsule mid), pr the player radius.
 export function hazardHit(course, ob, tick, px, py, pz, pr) {
   switch (ob.kind) {
+    case 'projectile':
+    case 'beam': {
+      const point = projectileTransform(ob, tick);
+      if (!point.visible || point.warning || Math.abs(py - ob.h) > (ob.kind === 'beam' ? 0.75 : 0.95)) return null;
+      const x = px - point.x, z = pz - point.z, hitR = pr + ob.r;
+      const hit = ob.kind === 'beam'
+        ? Math.abs(ob.axis === 'x' ? x : z) < hitR
+        : x * x + z * z < hitR * hitR;
+      if (!hit) return null;
+      return { ix: ob.axis === 'x' ? -ob.from * 10 : x * 2.5, iy: 3.3, iz: ob.axis === 'z' ? -ob.from * 10 : z * 2.5, stun: 0.33 };
+    }
     case 'spinner': {
       const w = spinnerOmega(ob, tick);
       const th = ob.phase + w * tick;

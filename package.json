@@ -5,15 +5,17 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node tests/run.mjs && node --test tests/i18n.test.mjs tests/save.test.mjs && node tests/native.mjs",
+    "test": "node tests/run.mjs && node --test tests/i18n.test.mjs tests/save.test.mjs tests/hosted.test.mjs && node tests/native.mjs",
     "validate": "node tests/run.mjs --validate-only",
+    "authority": "node tools/build-authority.mjs",
     "package": "node tools/package-web.mjs",
     "css": "node tools/css.mjs",
     "test:browser": "node tools/browser-play.mjs",
     "plan": "node tools/plan.mjs"
   },
   "devDependencies": {
-    "playwright-core": "^1.62.1"
+    "playwright-core": "^1.62.1",
+    "typescript": "5.9.3"
   },
   "license": "PolyForm-Noncommercial-1.0.0"
 }

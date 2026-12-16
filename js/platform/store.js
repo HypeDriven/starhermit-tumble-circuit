@@ -12,6 +12,8 @@ const DEFAULTS = () => ({
   lessonsDone: {},
   challengesDone: {},
   daily: {},                 // dateStr -> best total
+  workshop: [],
+  trialBest: null,
   achievements: {},          // key -> unlockedAtTickCount
   stats: { races: 0, finishes: 0, qualifies: 0, showsWon: 0, bestStreak: 0 },
   settings: {
@@ -49,6 +51,8 @@ export function migrateSave(doc) {
   const merged = { ...base, ...d, settings: { ...base.settings, ...(d.settings || {}) } };
   merged.journey = { ...base.journey, ...(d.journey || {}) };
   merged.stats = { ...base.stats, ...(d.stats || {}) };
+  merged.workshop = Array.isArray(d.workshop) ? [...new Set(d.workshop.filter((code) => typeof code === 'string' && /^TC1-[RGSPBCJ]{6}$/.test(code)))].slice(0, 16) : [];
+  merged.trialBest = Number.isInteger(d.trialBest) && d.trialBest > 0 ? d.trialBest : null;
   delete merged.checksum;
   return merged;
 }
@@ -59,7 +63,7 @@ export function loadSave() {
     if (!raw) return DEFAULTS();
     const doc = JSON.parse(raw);
     const migrated = migrateSave(doc);
-    if (doc.checksum && doc.checksum !== checksum(checksumPayload(migrated))) {
+    if (doc.checksum && doc.checksum !== checksum(checksumPayload(doc))) {
       console.warn('save checksum mismatch — keeping a backup and starting fresh copy');
       try { localStorage.setItem(SAVE_KEY + '.corrupt-backup', raw); } catch {}
       return DEFAULTS();
@@ -112,6 +116,9 @@ export function mergeSaves(remote, local) {
   out.lessonsDone = maxMap(r.lessonsDone, l.lessonsDone);
   out.challengesDone = maxMap(r.challengesDone, l.challengesDone);
   out.daily = maxMap(r.daily, l.daily);
+  const workshops = ru > lu ? [...r.workshop, ...l.workshop] : [...l.workshop, ...r.workshop];
+  out.workshop = [...new Set(workshops)].slice(0, 16);
+  out.trialBest = [r.trialBest, l.trialBest].filter((ticks) => ticks !== null).sort((a, b) => a - b)[0] ?? null;
   out.achievements = minMap(r.achievements, l.achievements);
   out.stats = maxMap(r.stats, l.stats);
   out.updatedAt = Math.max(ru, lu);

@@ -74,30 +74,35 @@ for (const v of views) {
   const tapAt = async (x, y) => {
     if (cdp) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(100);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 0.5, y: y + 0.5, id: 1 }] });
+      await page.waitForTimeout(Number(process.env.HOLD || 150));
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    } else await page.mouse.click(x, y);
-    await page.waitForTimeout(250);
+    } else { await page.mouse.move(x, y); await page.waitForTimeout(300); await page.mouse.down(); await page.waitForTimeout(150); await page.mouse.up(); }
+    await page.waitForTimeout(Number(process.env.PRESS_WAIT || 250));
   };
   /** A press on a widget (or a table target): the mouse on the desktop, a finger on the phones. */
   const press = async (name) => {
     const el = find(name);
     await el.waitFor({ timeout: 15000 }).catch(() => { throw new Error(`no widget named ${name}`); });
+    await page.waitForTimeout(1500);
     const b = await el.boundingBox();
     if (process.env.DEBUG_PRESS) console.log('press', name, JSON.stringify(b), await page.getByRole('button', { name, exact: true }).count());
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
     if (cdp) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(100);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 0.5, y: y + 0.5, id: 1 }] });
+      await page.waitForTimeout(Number(process.env.HOLD || 150));
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    } else await page.mouse.click(x, y);
-    await page.waitForTimeout(250);
+    } else { await page.mouse.move(x, y); await page.waitForTimeout(300); await page.mouse.down(); await page.waitForTimeout(150); await page.mouse.up(); }
+    await page.waitForTimeout(Number(process.env.PRESS_WAIT || 250));
   };
   let reached = false;
   const W = v.viewport.width, H = v.viewport.height;
   const results = () => page.getByText('Score breakdown').first().isVisible().catch(() => false);
   const go = async () => { await page.getByRole('button', { name: 'Pause', exact: true }).first().waitFor({ timeout: 60000 }); await page.waitForTimeout(3300); };
-  const card = async (re) => { const el = page.getByRole('button', { name: re }).first(); await el.waitFor({ timeout: 15000 }); const b = await el.boundingBox(); await tapAt(b.x + b.width / 2, b.y + b.height / 2); };
+  const card = async (re) => { const el = page.getByRole('button', { name: re }).first(); await el.waitFor({ timeout: 15000 }); await page.waitForTimeout(2500); let b = await el.boundingBox(); for (let i = 0; i < 40; i++) { await page.waitForTimeout(250); const n = await el.boundingBox(); const settled = n && b && n.y === b.y && n.x === b.x; b = n; if (settled && b.y >= 0 && b.y < H) break; } await tapAt(b.x + b.width / 2, b.y + b.height / 2); };
   try {
     await shot('title');
     if (v.name === 'landscape') {
@@ -140,7 +145,7 @@ for (const v of views) {
         for (let i = 0; i < 120 && !(await results()); i++) {
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 1 }] });
           for (let k = 1; k <= 5; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx, y: sy - 10 * k, id: 1 }] }); await page.waitForTimeout(16); }
-          await page.waitForTimeout(250);
+          await page.waitForTimeout(Number(process.env.PRESS_WAIT || 250));
           const btn = i % 2 ? { x: W - 54, y: H - 60, id: 2 } : { x: W - 54, y: H - 150, id: 2 };
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [stick, btn] });
           if (i === 6) await shot('race');
@@ -161,7 +166,7 @@ for (const v of views) {
       await shot('results');
     }
     reached = true;
-  } catch (e) { problems.push(`play: ${String(e.message || e).split('\n')[0]}`); await shot('failed'); }
+  } catch (e) { problems.push(`play: ${String(e.message || e).split("\n")[0]} @ ${String(e.stack || "").split("\n").filter((l) => l.includes("browser-play")).slice(0, 2).join(" ")}`); await shot('failed'); if (process.env.DEBUG_PRESS) console.log('buttons:', JSON.stringify(await page.getByRole('button').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') || e.textContent)).catch(() => []))); }
   const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
   const ok = started && state === 'running' && problems.length === 0 && reached;
   failed ||= !ok;

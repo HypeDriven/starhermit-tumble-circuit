@@ -22,12 +22,14 @@ export type Any = any;
 export interface Player {
   id: string; name: string; color: number; isBot: boolean;
   x: number; y: number; z: number; px: number; py: number; pz: number; vx: number; vy: number; vz: number;
-  st: string; invulnT: number; cp: number; progress: number; aliveTicks: number; finishTick: number; falls: number; jumps: number; eliminated: boolean;
+  st: string; invulnT: number; dashCd: number; shoveCd: number; cp: number; progress: number; aliveTicks: number; finishTick: number; falls: number; jumps: number; eliminated: boolean;
 }
-export interface Ev { t: string; p?: string; x?: number; y?: number; z?: number; cp?: number; of?: number; place?: number; impact?: number; n?: number; step?: number }
+export interface Ev { t: string; p?: string; target?: string; x?: number; y?: number; z?: number; cp?: number; of?: number; place?: number; impact?: number; n?: number; step?: number }
 export interface State {
   tick: number; timeLimit: number; kind: "race" | "survival"; course: Any; players: Player[]; finishOrder: string[]; quota: number;
-  phase: string; terminal: { reason: string } | null; events: Ev[]; par: number;
+  phase: string; terminal: { reason: string } | null; events: Ev[]; par: number; noDive: boolean;
+  bomb: { holder: string; endsAt: number; passAfter: number } | null;
+  gate: { open: boolean; hold: number; plates: [boolean, boolean] } | null;
 }
 export interface Def { id: string; type?: string; name?: string; title?: string; theme?: string; seed: number; kind?: string; stage?: number; passPlace?: number; mastery?: boolean; mechanics?: string[]; bots?: { count: number; skill: number }; challenge?: string; [k: string]: Any }
 export interface Lesson extends Def { intro: string; steps: { id: string; text: string; check: Any }[] }
@@ -54,11 +56,14 @@ export const Show = showMod as unknown as {
 };
 export const Course = courseMod as unknown as {
   buildCourse(def: Def): Any; moverTransform(m: Any, tick: number): { x: number; z: number }; spinnerOmega(ob: Any, tick: number): number;
+  arenaSafeRadius(arena: Any, tick: number): number; lavaWarning(tick: number): number;
+  projectileTransform(ob: Any, tick: number): { x: number; z: number; visible: boolean; warning: boolean };
 };
 export const Rng = rngMod.Rng as unknown as new (seed: number, stream: string) => { range(a: number, b: number): number; float(): number; pick<T>(l: T[]): T; sign(): number };
 export const Content = stages as unknown as {
   JOURNEY: Def[]; LESSONS: Lesson[]; ARENAS: Def[]; SHOW_COURSES: Def[]; SHOWS: ShowDef[]; CHALLENGES: Challenge[];
   courseById(id: string): Def | null; challengeCourse(c: Challenge): Def;
+  weeklyShow(date: Date): ShowDef;
 };
 export const Themes = themes as unknown as { themeById(id: string): Theme; THEMES: Record<string, Theme> };
 export const Daily = dailyMod as unknown as { DAILY_RULESET: number; isDailyExcluded(d: string): boolean; dailyDef(d: string): Def };
@@ -68,6 +73,7 @@ export const Round = round as unknown as {
 export interface SaveDoc {
   version: number; journey: { unlocked: number; passed: Record<string, number>; crowns: Record<string, boolean> };
   lessonsDone: Record<string, boolean>; challengesDone: Record<string, boolean>; daily: Record<string, number>;
+  workshop: string[]; trialBest: number | null;
   achievements: Record<string, number>; stats: { races: number; finishes: number; qualifies: number; showsWon: number; bestStreak: number };
   settings: Record<string, Any>; updatedAt?: number;
 }

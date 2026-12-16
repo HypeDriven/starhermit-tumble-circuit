@@ -1,9 +1,9 @@
-// Heavy jobs on a worker (native/work-worker.js): natively the Daily's probe
+// Heavy jobs on a worker (native/work-worker.js): the Daily's probe
 // validation (~90 ms a candidate, up to eight) and the replay check (a whole
 // round re-simulated, up to a second) take longer than a frame may run, so
 // the game keeps drawing (and shows a "thinking" line past 300 ms). Without a
-// worker (it failed to start) the job runs on the game's thread as the
-// browser build's did.
+// worker the job runs on the game's thread. The web runtime can start this
+// worker from inside its game worker as of API 56.
 import { worker, type Worker } from "starhermit:script";
 import { frame } from "starhermit:engine";
 import { verify } from "../js/rules/replay.js";

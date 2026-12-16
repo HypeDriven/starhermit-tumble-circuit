@@ -1,0 +1,26 @@
+# Edit and save a course, then launch and move in it by touch.
+# viewport 390x844@3
+until 600 Tumble
+frames 30
+touch =Play
+until 300 Choose a mode
+frames 15
+touch Course Workshop
+until 300 =Race course
+frames 15
+touch =Section 2, gaps
+frames 8
+touch =spinners
+until 180 =TC1-RSRSBR
+frames 10
+touch =Save course
+until 180 Course saved.
+save tc-workshop-saved
+touch =Race course
+until 600 =GO!
+frames 10
+save tc-workshop-start
+swipe 83 761 83 712 80
+touch =Pause
+until 120 =Resume
+save tc-workshop-paused

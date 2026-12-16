@@ -3,7 +3,7 @@
 // at state creation.
 
 import { clamp, dsin, dcos, TAU, dist2, pointSegXZ } from './dmath.js';
-import { groundAt, moverTransform, spinnerOmega } from './course.js';
+import { arenaSafeRadius, groundAt, moverTransform, projectileTransform, spinnerOmega } from './course.js';
 import { PSTATE, PHYS } from './sim.js';
 
 export function botThink(state, p) {
@@ -13,7 +13,13 @@ export function botThink(state, p) {
   if (p.stunT > 0) return out;
   const course = state.course;
 
-  if (state.kind === 'survival') survivalThink(state, p, per, out);
+  if (state.gate && !state.gate.open) {
+    const { x, plateZ } = course.partnerGate;
+    const index = state.players.indexOf(p);
+    const target = index === 0 ? -x : x;
+    out.mx = clamp((target - p.x) * 0.65, -0.8, 0.8);
+    out.mz = clamp((plateZ - p.z) * 0.64, -0.6, 0.88);
+  } else if (state.kind === 'survival') survivalThink(state, p, per, out);
   else raceThink(state, p, per, out);
   return out;
 }
@@ -292,7 +298,7 @@ function survivalThink(state, p, per, out) {
   const ang = Math.atan2(p.z - ar.cz, p.x - ar.cx);
 
   // orbit the arena at a comfortable radius
-  const rad = ar.r * (0.52 + 0.22 * dsin(tick * 0.004 + per.wob));
+  const rad = arenaSafeRadius(ar, tick) * (0.52 + 0.22 * dsin(tick * 0.004 + per.wob));
   const targetAng = ang + 0.5 * per.orbit;
   const tx = ar.cx + dcos(targetAng) * rad;
   const tz = ar.cz + dsin(targetAng) * rad;
@@ -300,6 +306,12 @@ function survivalThink(state, p, per, out) {
   // bar threat: jump when a low bar is about to reach us
   let dodging = false;
   for (const ob of course.obstacles) {
+    if ((ob.kind === 'beam' || ob.kind === 'projectile') && tick > 8) {
+      const point = projectileTransform(ob, tick + 14);
+      const gap = ob.kind === 'beam' ? Math.abs(ob.axis === 'x' ? p.x - point.x : p.z - point.z)
+        : Math.hypot(p.x - point.x, p.z - point.z);
+      if (point.visible && !point.warning && gap < 1.7 + per.skill && p.grounded) out.jump = true;
+    }
     if (ob.kind !== 'spinner') continue;
     const w = spinnerOmega(ob, tick);
     for (let k = 0; k < ob.arms; k++) {
@@ -326,6 +338,27 @@ function survivalThink(state, p, per, out) {
   if (!dodging) {
     out.mx = clamp((tx - p.x) * 0.9, -1, 1);
     out.mz = clamp((tz - p.z) * 0.9, -1, 1);
+  }
+  if (ar.mode === 'bomb') {
+    const holder = state.players.find((other) => other.id === state.bomb?.holder);
+    const carrying = holder === p;
+    const rival = carrying
+      ? state.players.filter((other) => other !== p && other.st !== PSTATE.OUT)
+        .sort((a, b) => dist2(a.x, a.z, p.x, p.z) - dist2(b.x, b.z, p.x, p.z))[0]
+      : holder;
+    if (rival) {
+      const distance = Math.hypot(rival.x - p.x, rival.z - p.z);
+      const dir = carrying ? 1 : -1;
+      if (carrying || distance < 4.1 + per.skill) {
+        // Flee away from the carrier, but bend the escape toward the floor's center.
+        const norm = Math.max(1, distance);
+        const steer = carrying ? 0 : Math.max(0, Math.hypot(p.x, p.z) / ar.r - 0.52) * 0.55;
+        out.mx = clamp(dir * (rival.x - p.x) / norm - p.x * steer, -1, 1);
+        out.mz = clamp(dir * (rival.z - p.z) / norm - p.z * steer, -1, 1);
+        if (carrying && distance > 2 && distance < 4.6) out.dash = true;
+        if (!carrying && distance < 1.9) out.shove = true;
+      }
+    }
   }
 
   // final veto: never jump while an overhead (high) bar is near our angle

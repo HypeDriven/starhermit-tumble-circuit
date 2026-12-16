@@ -87,11 +87,14 @@ let decorGroup: Group | null = null;
 let sky: Mesh | null = null;
 let sun: DirectionalLight | null = null;
 let hemi: HemisphereLight | null = null;
-interface ObView { ob: Any; kind: string; grp?: Group; arms?: Group[]; mesh?: Mesh }
+interface ObView { ob: Any; kind: string; grp?: Group; arms?: Group[]; mesh?: Mesh; warning?: Mesh }
 let obstacleViews: ObView[] = [];
 let moverViews: { m: Any; mesh: Mesh }[] = [];
 let zoneViews: { zn: Any; mesh: Mesh; kind: string; speed?: number; phase?: number }[] = [];
 let cpViews: { mesh: Mesh; index: number }[] = [];
+let lavaFloor: { safe: Group; warning: Mesh } | null = null;
+let bombMarker: Mesh | null = null;
+let partnerGate: { door: Mesh; plates: Mesh[] } | null = null;
 let decorAnim: { kind: string; obj: Object3D; phase: number; base?: number }[] = [];
 let motes: { pts: Points; base: Float32Array; pos: Float32Array } | null = null;
 interface PView { grp: Group; body: Mesh; ring: Mesh; label: Sprite; name: string }
@@ -293,6 +296,7 @@ function disposeCourse(): void {
   motes = null;
   decorAnim = [];
   obstacleViews = []; moverViews = []; zoneViews = []; cpViews = [];
+  lavaFloor = null; bombMarker = null; partnerGate = null;
 }
 
 /** Shadow box fitted to the play area around the focus point, snapped to whole texels. */
@@ -377,6 +381,19 @@ export function buildCourse(c: Any, tId: string): void {
   const matEdge = mat({ color: th.platform.edge, roughness: 0.45, emissive: th.platform.edge, emissiveIntensity: 0.3, envMapIntensity: 0.3 });
   const matUnder = mat({ color: th.platform.under, roughness: 1, envMapIntensity: 0.4 });
 
+  if (c.partnerGate) {
+    const gate = c.partnerGate;
+    const door = new Mesh(box(c.width, 3.0, 0.44),
+      mat({ color: 0xdd9e41, emissive: 0xfa9c28, emissiveIntensity: 0.45, roughness: 0.6 }));
+    door.position.set(0, 1.5, gate.doorZ);
+    const plates = [-gate.x, gate.x].map((x) => {
+      const mesh = new Mesh(new CylinderGeometry(gate.radius, gate.radius, 0.14, 28), new MeshBasicMaterial({ color: 0xffd166 }));
+      mesh.position.set(x, 0.07, gate.plateZ);
+      return mesh;
+    });
+    g.add(door, ...plates);
+    partnerGate = { door, plates };
+  }
   for (const p of c.platforms) {
     if (p.disc) {
       const geo = new CylinderGeometry(p.r, p.r * 0.82, 1.6, seg(48, 24));
@@ -384,11 +401,29 @@ export function buildCourse(c: Any, tId: string): void {
       const mesh = new Mesh(geo, [matSide, matTop, matUnder]);
       mesh.position.set(c.arena.cx, -0.8, c.arena.cz);
       mesh.receiveShadow = true;
-      g.add(mesh);
       const rim = new Mesh(new TorusGeometry(p.r - 0.1, 0.14, seg(10, 4), seg(64, 32)), matEdge);
       rim.rotation.x = Math.PI / 2;
       rim.position.set(c.arena.cx, 0.02, c.arena.cz);
-      g.add(rim);
+      if (c.arena.mode === "lava") {
+        const safe = new Group();
+        safe.add(mesh, rim);
+        const magma = new Mesh(new CylinderGeometry(p.r, p.r * 0.95, 0.42, seg(48, 24)),
+          mat({ color: 0xb3361d, emissive: 0xfe4812, emissiveIntensity: 0.95, roughness: 0.74 }));
+        magma.position.y = -0.44;
+        const warning = new Mesh(new TorusGeometry(p.r - 0.12, 0.07, 5, seg(64, 32)), new MeshBasicMaterial({ color: 0xffde73 }));
+        warning.rotation.x = Math.PI / 2;
+        warning.position.y = 0.055;
+        warning.visible = false;
+        g.add(magma, safe, warning);
+        lavaFloor = { safe, warning };
+      } else {
+        g.add(mesh, rim);
+      }
+      if (c.arena.mode === "bomb") {
+        bombMarker = new Mesh(new DodecahedronGeometry(0.38), new MeshBasicMaterial({ color: 0xff882a }));
+        bombMarker.visible = false;
+        g.add(bombMarker);
+      }
       continue;
     }
     const w = p.x1 - p.x0, d = p.z1 - p.z0;
@@ -501,6 +536,15 @@ export function buildCourse(c: Any, tId: string): void {
       grp.position.z = ob.wz;
       g.add(grp);
       obstacleViews.push({ ob, kind: "weave", grp });
+    } else if (ob.kind === "projectile" || ob.kind === "beam") {
+      const beam = ob.kind === "beam", long = c.arena.r * 2 + 0.4;
+      const alongX = ob.axis === "x";
+      const geometry = beam ? box(alongX ? 0.32 : long, 0.21, alongX ? long : 0.32)
+        : new SphereGeometry(ob.r, seg(18, 9), seg(14, 7));
+      const mesh = new Mesh(geometry, new MeshBasicMaterial({ color: beam ? 0xff395e : 0x5df9f0 }));
+      const warning = new Mesh(new CylinderGeometry(0.48, 0.48, 0.12, 12), new MeshBasicMaterial({ color: 0xffd273 }));
+      g.add(mesh, warning);
+      obstacleViews.push({ ob, kind: ob.kind, mesh, warning });
     }
   }
 
@@ -786,6 +830,11 @@ export function onEvent(e: Ev, localId: string): void {
   const shakeOk = !reducedMotion && camShake;
   switch (e.t) {
     case "knock": spawnBurst(e.x!, e.y! + 1, e.z!, 0xffffff, 14); if (mine && shakeOk) shakeAmp = Math.min(0.5, shakeAmp + 0.3); break;
+    case "dash": spawnBurst(e.x!, e.y! + 0.15, e.z!, 0x80eaff, reducedMotion ? 3 : 10); break;
+    case "shove": if (e.target) spawnBurst(e.x!, e.y! + 0.75, e.z!, 0xffdc79, reducedMotion ? 3 : 8); break;
+    case "bomb-pass": spawnBurst(e.x!, e.y! + 1.2, e.z!, 0xffb355, reducedMotion ? 2 : 7); break;
+    case "bomb-burst": spawnBurst(e.x!, e.y! + 1, e.z!, 0xff502b, reducedMotion ? 4 : 22); break;
+    case "gate-open": spawnBurst(e.x!, e.y!, e.z!, 0x5bffb6, reducedMotion ? 3 : 12); break;
     case "fall": if (mine && shakeOk) shakeAmp = Math.min(0.4, shakeAmp + 0.2); break;
     case "checkpoint": spawnBurst(e.x != null ? e.x : 0, 3.4, e.z || 0, 0x06d6a0, 8); break;
     case "bounce": spawnBurst(e.x!, e.y!, e.z!, 0xffffff, 8); break;
@@ -818,9 +867,25 @@ function ambient(dt: number): void {
   }
 }
 function animateObstacles(tick: number): void {
+  if (lavaFloor) {
+    const scale = Course.arenaSafeRadius(course.arena, tick) / course.arena.r;
+    lavaFloor.safe.scale.set(scale, 1, scale);
+    const warning = Course.lavaWarning(tick);
+    lavaFloor.warning.visible = warning > 0;
+    if (warning > 0) {
+      const next = Course.arenaSafeRadius(course.arena, tick + warning) / course.arena.r;
+      lavaFloor.warning.scale.set(next, next, 1);
+    }
+  }
   for (const v of obstacleViews) {
     const ob = v.ob;
-    if (v.kind === "spinner") {
+    if (v.kind === "projectile" || v.kind === "beam") {
+      const p = Course.projectileTransform(ob, tick);
+      v.mesh!.visible = p.visible && !p.warning;
+      v.warning!.visible = p.visible && p.warning;
+      v.mesh!.position.set(p.x, ob.h, p.z);
+      v.warning!.position.set(p.x, 0.12, p.z);
+    } else if (v.kind === "spinner") {
       const th = ob.phase + Course.spinnerOmega(ob, tick) * tick;
       for (let k = 0; k < v.arms!.length; k++) v.arms![k]!.rotation.y = th + (k * TAU) / ob.arms;
     } else if (v.kind === "pendulum") {
@@ -869,6 +934,21 @@ export function render(state: State, localId: string, dt: number, w: number, h: 
     } else if (v.kind === "wind") (v.mesh.material as MeshBasicMaterial).opacity = 0.1 + 0.08 * Math.sin(tick * 0.15 + v.phase!);
   }
   const local = state.players.find((p) => p.id === localId);
+  if (partnerGate && state.gate) {
+    partnerGate.door.position.y = state.gate.open ? 5.2 : 1.5;
+    partnerGate.plates.forEach((plate, i) =>
+      (plate.material as MeshBasicMaterial).color.setHex(state.gate!.open || state.gate!.plates[i] ? 0x5cffac : 0xffd166));
+  }
+  if (bombMarker) {
+    const bomb = state.bomb;
+    const holder = bomb && state.players.find((p) => p.id === bomb.holder && p.st !== PSTATE.OUT);
+    bombMarker.visible = !!holder && state.phase === "active";
+    if (holder && bomb) {
+      bombMarker.position.set(holder.x, holder.y + 2.75, holder.z);
+      bombMarker.rotation.y = tick * 0.045;
+      (bombMarker.material as MeshBasicMaterial).color.setHex(bomb.endsAt - tick < 120 ? 0xff4630 : 0xffbd56);
+    }
+  }
   for (const cp of cpViews) {
     cp.mesh.rotation.y = tick * 0.02;
     const passed = !!local && state.kind === "race" && local.cp > cp.index;

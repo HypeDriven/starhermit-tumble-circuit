@@ -5,7 +5,7 @@
 import { clamp, approach, TAU } from './dmath.js';
 import { Rng, hashState, sessionId as makeSessionId } from './rng.js';
 import {
-  buildCourse, groundAt, zoneAt, hazardHit, spawnAt, KILL_Y,
+  buildCourse, groundAt, zoneAt, hazardHit, spawnAt, KILL_Y, arenaSafeRadius,
 } from './course.js';
 import { botThink } from './bots.js';
 
@@ -28,6 +28,10 @@ export const PHYS = {
   diveBoost: 5.6,
   diveUp: 3.4,
   diveCooldown: 46,
+  dashSpeed: 17,
+  dashTicks: 10,
+  dashCooldown: 90,
+  shoveCooldown: 66,
   recoverTicks: 22,
   respawnTicks: 66,
   invulnTicks: 50,
@@ -83,7 +87,9 @@ export function createState(courseDef, roster, opts = {}) {
       x: sx, y: 0, z: sz,
       vx: 0, vy: 0, vz: 0, px: 0, py: 0, pz: 0,
       st: PSTATE.RUN, grounded: true, coyote: 0,
-      jumpBuf: 0, diveCd: 0, diveReq: false, stunT: 0, recoverT: 0,
+      jumpBuf: 0, diveCd: 0, diveReq: false, dashCd: 0, dashT: 0,
+      dashReq: false, shoveCd: 0, shoveReq: false, facing: { x: 0, z: 1 },
+      stunT: 0, recoverT: 0,
       respawnT: 0, invulnT: 0, cp: 0,
       falls: 0, invalids: 0, jumps: 0, dives: 0, knocks: 0,
       finishTick: -1, progress: 0, aliveTicks: 0,
@@ -99,6 +105,8 @@ export function createState(courseDef, roster, opts = {}) {
     course,
     kind: course.kind,
     quota: Math.max(1, Math.min(opts.quota != null ? opts.quota : 1, roster.length)),
+    noDive: !!opts.noDive,
+    finishRequired: courseDef.soloTrial === true || courseDef.type === 'workshop',
     timeLimit: opts.timeLimit != null ? opts.timeLimit : course.timeLimit,
     par: course.par,
     tick: 0,
@@ -106,6 +114,9 @@ export function createState(courseDef, roster, opts = {}) {
     terminal: null,
     finishOrder: [],
     players,
+    bomb: course.arena?.mode === 'bomb' && players.length > 0
+      ? { holder: players[seed % players.length].id, endsAt: 420, passAfter: 45 } : null,
+    gate: course.partnerGate ? { open: false, hold: 0, plates: [false, false] } : null,
     events: [],
     seenCmds: [],
     invalidLog: [],
@@ -124,7 +135,11 @@ export function legalActions(state, playerId) {
     p.st !== PSTATE.FINISH && p.st !== PSTATE.OUT && p.st !== PSTATE.RESPAWN;
   const stunned = p.stunT > 0 || p.st === PSTATE.STUN;
   const jumpOk = active && !stunned && (p.grounded || p.coyote > 0);
-  const diveOk = active && !stunned && p.diveCd <= 0 && p.st !== PSTATE.DIVE;
+  const diveOk = active && !stunned && !state.noDive && p.diveCd <= 0 && p.st !== PSTATE.DIVE && p.dashT <= 0;
+  const action = (cooldown, restricted) => ({
+    ok: active && !stunned && cooldown <= 0 && !restricted,
+    reason: !active ? 'inactive' : stunned ? 'stunned' : cooldown > 0 || restricted ? 'cooldown' : null,
+  });
   return {
     exists: true,
     canInput: active,
@@ -132,7 +147,9 @@ export function legalActions(state, playerId) {
     stunned,
     move: { ok: active && !stunned, reason: !active ? 'inactive' : (stunned ? 'stunned' : null) },
     jump: { ok: jumpOk, reason: !active ? 'inactive' : (stunned ? 'stunned' : (p.grounded || p.coyote > 0 ? null : 'airborne')) },
-    dive: { ok: diveOk, reason: !active ? 'inactive' : (stunned ? 'stunned' : (p.diveCd > 0 ? 'cooldown' : null)) },
+    dive: { ...action(p.diveCd, p.st === PSTATE.DIVE || p.dashT > 0), ok: diveOk, ...(state.noDive ? { reason: 'disabled by challenge' } : {}) },
+    dash: action(p.dashCd, p.st === PSTATE.DIVE || p.st === PSTATE.RECOVER),
+    shove: action(p.shoveCd, false),
     finished: p.st === PSTATE.FINISH,
     eliminated: p.eliminated || p.st === PSTATE.OUT,
   };
@@ -150,7 +167,7 @@ export function makeCommand(playerId, tick, input, playerKey = 'local') {
     playerId, tick,
     mx: clamp(Math.round((input.mx || 0) * 127), -127, 127),
     mz: clamp(Math.round((input.mz || 0) * 127), -127, 127),
-    jump: !!input.jump, dive: !!input.dive,
+    jump: !!input.jump, dive: !!input.dive, dash: !!input.dash, shove: !!input.shove,
   };
 }
 
@@ -177,7 +194,7 @@ export function applyCommand(state, cmd) {
       Math.abs(cmd.mx) > 127 || Math.abs(cmd.mz) > 127) return fail('bad-move');
   state.seenCmds.push(cmd.id);
   if (state.seenCmds.length > 600) state.seenCmds.splice(0, 200);
-  p.pending[cmd.tick] = { mx: cmd.mx / 127, mz: cmd.mz / 127, jump: !!cmd.jump, dive: !!cmd.dive };
+  p.pending[cmd.tick] = { mx: cmd.mx / 127, mz: cmd.mz / 127, jump: !!cmd.jump, dive: !!cmd.dive, dash: !!cmd.dash, shove: !!cmd.shove };
   state.stats.commands++;
   return { ok: true };
 }
@@ -203,12 +220,17 @@ export function step(state) {
       p.input.mx = b.mx; p.input.mz = b.mz;
       if (b.jump) p.jumpBuf = PHYS.jumpBufferTicks;
       if (b.dive) p.diveReq = true;
+      if (b.dash) p.dashReq = true;
+      if (b.shove) p.shoveReq = true;
     } else {
       const cmd = p.pending[tick];
       if (cmd) {
+        delete p.pending[tick];
         p.input.mx = cmd.mx; p.input.mz = cmd.mz;
         if (cmd.jump) p.jumpBuf = PHYS.jumpBufferTicks;
         if (cmd.dive) p.diveReq = true;
+        if (cmd.dash) p.dashReq = true;
+        if (cmd.shove) p.shoveReq = true;
       }
       for (const k in p.pending) if ((k | 0) < tick) delete p.pending[k];
     }
@@ -216,6 +238,9 @@ export function step(state) {
     stepPlayer(state, p, tick);
   }
 
+  resolveShoves(state);
+  if (state.bomb) advanceBomb(state);
+  if (state.gate && !state.gate.open) advancePartnerGate(state);
   updateTerminal(state);
   return state;
 }
@@ -239,6 +264,8 @@ function stepPlayer(state, p, tick) {
 
   if (p.invulnT > 0) p.invulnT -= 1;
   if (p.diveCd > 0) p.diveCd -= 1;
+  if (p.dashCd > 0) p.dashCd -= 1;
+  if (p.shoveCd > 0) p.shoveCd -= 1;
   if (p.jumpBuf > 0) p.jumpBuf -= 1;
 
   const stunned = p.stunT > 0;
@@ -254,13 +281,18 @@ function stepPlayer(state, p, tick) {
   // ---- horizontal control
   // ctl scales steering AUTHORITY (accel), not target speed: a dive keeps
   // its momentum instead of braking mid-flight
-  const ctl = stunned ? 0 : (p.st === PSTATE.DIVE ? 0.25 : p.st === PSTATE.RECOVER ? 0.3 : 1);
+  const ctl = stunned || p.dashT > 0 ? 0 : (p.st === PSTATE.DIVE ? 0.25 : p.st === PSTATE.RECOVER ? 0.3 : 1);
   const speed = PHYS.runSpeed * (p.speedMul || 1);
   const tvx = clamp(p.input.mx, -1, 1) * speed;
   const tvz = clamp(p.input.mz, -1, 1) * speed;
   const acc = (p.grounded ? PHYS.accelGround : PHYS.accelAir) * DT * ctl;
   p.vx = approach(p.vx, tvx, acc);
   p.vz = approach(p.vz, tvz, acc);
+  const direction = Math.hypot(p.input.mx, p.input.mz);
+  if (!stunned && p.dashT <= 0 && direction > 0.2) {
+    p.facing.x = p.input.mx / direction;
+    p.facing.z = p.input.mz / direction;
+  }
 
   // ---- jump (buffered + coyote)
   if (p.grounded) p.coyote = PHYS.coyoteTicks; else if (p.coyote > 0) p.coyote -= 1;
@@ -274,7 +306,7 @@ function stepPlayer(state, p, tick) {
   // ---- dive
   if (p.diveReq) {
     p.diveReq = false;
-    if (p.diveCd <= 0 && !stunned && p.st !== PSTATE.DIVE) {
+    if (p.diveCd <= 0 && !state.noDive && !stunned && p.st !== PSTATE.DIVE && p.dashT <= 0) {
       let dx = p.input.mx, dz = p.input.mz;
       const m = Math.hypot(dx, dz);
       if (m < 0.2) { dx = 0; dz = 1; } else { dx /= m; dz /= m; }
@@ -286,9 +318,25 @@ function stepPlayer(state, p, tick) {
     }
   }
 
+  if (p.dashReq) {
+    p.dashReq = false;
+    if (p.dashCd <= 0 && !stunned && p.st !== PSTATE.DIVE && p.st !== PSTATE.RECOVER) {
+      p.vx = p.facing.x * PHYS.dashSpeed;
+      p.vz = p.facing.z * PHYS.dashSpeed;
+      p.dashT = PHYS.dashTicks;
+      p.dashCd = PHYS.dashCooldown;
+      state.events.push({ t: 'dash', p: p.id, x: p.x, y: p.y, z: p.z });
+    }
+  }
+  if (p.dashT > 0) p.dashT -= 1;
+
   // ---- gravity + integrate
   p.vy = Math.max(p.vy - PHYS.gravity * DT, -PHYS.terminal);
   p.x += p.vx * DT; p.y += p.vy * DT; p.z += p.vz * DT;
+  if (state.gate && !state.gate.open && p.pz <= course.partnerGate.doorZ && p.z >= course.partnerGate.doorZ - 0.6) {
+    p.z = course.partnerGate.doorZ - 0.6;
+    p.vz = Math.min(0, p.vz);
+  }
 
   // ---- ground resolve
   const g = groundAt(course, p.x, p.z, tick);
@@ -334,6 +382,7 @@ function stepPlayer(state, p, tick) {
       if (hit) {
         p.vx = hit.ix; p.vy = hit.iy; p.vz = hit.iz;
         p.stunT = hit.stun; p.st = PSTATE.STUN; p.grounded = false;
+        p.dashT = 0;
         p.invulnT = 42; // mercy window: no juggling while recovering
         p.knocks += 1;
         state.events.push({ t: 'knock', p: p.id, x: p.x, y: p.y, z: p.z, kind: ob.kind });
@@ -343,12 +392,17 @@ function stepPlayer(state, p, tick) {
   }
 
   // ---- falling off
+  if (course.arena?.mode === 'lava' && p.y < -0.2 && Math.hypot(p.x - course.arena.cx, p.z - course.arena.cz) > arenaSafeRadius(course.arena, tick)) {
+    p.falls += 1;
+    eliminate(state, p, 'lava');
+    return;
+  }
   if (p.y < KILL_Y) {
     p.falls += 1;
+    p.dashT = 0;
     state.events.push({ t: 'fall', p: p.id, x: p.x, y: p.y, z: p.z });
     if (state.kind === 'survival') {
-      p.st = PSTATE.OUT; p.progress = p.aliveTicks;
-      state.events.push({ t: 'out', p: p.id });
+      eliminate(state, p, 'fall');
     } else {
       p.st = PSTATE.RESPAWN; p.respawnT = PHYS.respawnTicks;
       p.vx = 0; p.vy = 0; p.vz = 0;
@@ -377,6 +431,85 @@ function stepPlayer(state, p, tick) {
   }
 }
 
+function activeRacer(p) {
+  return !p.eliminated && p.st !== PSTATE.OUT && p.st !== PSTATE.FINISH && p.st !== PSTATE.RESPAWN;
+}
+
+function eliminate(state, p, kind) {
+  p.st = PSTATE.OUT;
+  p.progress = p.aliveTicks;
+  state.events.push({ t: 'out', p: p.id, x: p.x, y: p.y, z: p.z, kind });
+}
+
+function advanceBomb(state) {
+  const bomb = state.bomb;
+  let holder = state.players.find((p) => p.id === bomb.holder);
+  if (holder && activeRacer(holder) && state.tick >= bomb.passAfter) {
+    let gap = 1.27;
+    let recipient = null;
+    for (const p of state.players) {
+      if (p === holder || !activeRacer(p) || Math.abs(p.y - holder.y) > 1.0) continue;
+      const distance = Math.hypot(p.x - holder.x, p.z - holder.z);
+      if (distance < gap) { gap = distance; recipient = p; }
+    }
+    if (recipient) {
+      bomb.holder = recipient.id;
+      bomb.passAfter = state.tick + 48;
+      state.events.push({ t: 'bomb-pass', p: holder.id, target: recipient.id, x: recipient.x, y: recipient.y, z: recipient.z });
+      holder = recipient;
+    }
+  }
+  if (holder && activeRacer(holder) && state.tick < bomb.endsAt) return;
+  if (holder && activeRacer(holder)) {
+    state.events.push({ t: 'bomb-burst', p: holder.id, x: holder.x, y: holder.y, z: holder.z });
+    eliminate(state, holder, 'bomb');
+  }
+  const start = Math.max(0, state.players.indexOf(holder));
+  const next = state.players.slice(start + 1).concat(state.players.slice(0, start + 1)).find(activeRacer);
+  if (!next) { state.bomb = null; return; }
+  bomb.holder = next.id;
+  bomb.endsAt = state.tick + 420;
+  bomb.passAfter = state.tick + 45;
+}
+
+function advancePartnerGate(state) {
+  const { gate, course } = state;
+  const plate = course.partnerGate;
+  const eligible = state.players.filter((p) => activeRacer(p) && p.grounded);
+  gate.plates = [-plate.x, plate.x].map((x) =>
+    eligible.some((p) => Math.hypot(p.x - x, p.z - plate.plateZ) < plate.radius));
+  gate.hold = gate.plates.every(Boolean) ? gate.hold + 1 : 0;
+  if (gate.hold >= plate.holdTicks) {
+    gate.open = true;
+    state.events.push({ t: 'gate-open', x: 0, y: 1, z: plate.doorZ });
+  }
+}
+
+function resolveShoves(state) {
+  for (const p of state.players) {
+    if (!p.shoveReq) continue;
+    p.shoveReq = false;
+    if (!activeRacer(p) || p.stunT > 0 || p.shoveCd > 0) continue;
+    p.shoveCd = PHYS.shoveCooldown;
+    let target = null;
+    let distance = 2.15;
+    for (const other of state.players) {
+      if (other === p || !activeRacer(other) || other.invulnT > 0 || Math.abs(other.y - p.y) > 1.2) continue;
+      const x = other.x - p.x, z = other.z - p.z;
+      const gap = Math.hypot(x, z);
+      if (gap >= distance || x * p.facing.x + z * p.facing.z < gap * 0.53) continue;
+      target = other;
+      distance = gap;
+    }
+    state.events.push({ t: 'shove', p: p.id, target: target?.id, x: p.x, y: p.y, z: p.z });
+    if (!target) continue;
+    target.vx = p.facing.x * 12; target.vz = p.facing.z * 12; target.vy = 3.6;
+    target.grounded = false; target.st = PSTATE.STUN; target.stunT = 0.34;
+    target.invulnT = 40; target.dashT = 0; target.knocks += 1;
+    state.events.push({ t: 'knock', p: target.id, x: target.x, y: target.y, z: target.z, kind: 'shove' });
+  }
+}
+
 function updateTerminal(state) {
   if (state.terminal) { state.phase = 'terminal'; return; }
   const ps = state.players;
@@ -393,7 +526,8 @@ function updateTerminal(state) {
     }
   } else {
     const alive = ps.filter(p => p.st !== PSTATE.OUT && !p.eliminated);
-    if (ps.length > 1 && alive.length <= 1) {
+    const survive = state.course.arena.mode ? state.quota : 1;
+    if (ps.length > survive && alive.length <= survive) {
       state.terminal = { reason: 'last-standing', tick: state.tick };
     } else if (ps.length === 1 && alive.length === 0) {
       state.terminal = { reason: 'out', tick: state.tick };
@@ -426,6 +560,12 @@ export function comparePlayers(state, a, b) {
     const ao = a.st === PSTATE.OUT, bo = b.st === PSTATE.OUT;
     if (ao !== bo) return ao ? 1 : -1;
     if (a.aliveTicks !== b.aliveTicks) return b.aliveTicks - a.aliveTicks;
+    if (!ao && state.terminal?.reason === 'time' && state.course.arena.mode) {
+      const { cx, cz } = state.course.arena;
+      const radial = (p) => Math.round(((p.x - cx) ** 2 + (p.z - cz) ** 2) * 100);
+      const difference = radial(a) - radial(b);
+      if (difference) return difference;
+    }
   }
   if (a.invalids !== b.invalids) return a.invalids - b.invalids;
   if (a.falls !== b.falls) return a.falls - b.falls;
@@ -444,6 +584,9 @@ export function serializeState(state) {
     courseRef: state.courseRef,
     kind: state.kind,
     quota: state.quota,
+    noDive: state.noDive,
+    bomb: state.bomb ? { ...state.bomb } : null,
+    gate: state.gate ? { ...state.gate, plates: state.gate.plates.slice() } : null,
     timeLimit: state.timeLimit,
     par: state.par,
     tick: state.tick,
@@ -455,6 +598,7 @@ export function serializeState(state) {
       x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz,
       st: p.st, grounded: p.grounded, coyote: p.coyote, jumpBuf: p.jumpBuf,
       diveCd: p.diveCd, stunT: p.stunT, recoverT: p.recoverT, respawnT: p.respawnT,
+      dashCd: p.dashCd, dashT: p.dashT, shoveCd: p.shoveCd, facing: { ...p.facing },
       invulnT: p.invulnT, cp: p.cp, falls: p.falls, invalids: p.invalids,
       jumps: p.jumps, dives: p.dives, knocks: p.knocks,
       finishTick: p.finishTick, progress: p.progress, aliveTicks: p.aliveTicks,
@@ -470,10 +614,13 @@ export function serializeState(state) {
 export function hashGameState(state) {
   return hashState({
     tick: state.tick, phase: state.phase, terminal: state.terminal,
+    ...(state.bomb ? { bomb: state.bomb } : {}),
+    ...(state.gate ? { gate: state.gate } : {}),
     players: state.players.map(p => ({
       id: p.id, x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz,
       st: p.st, g: p.grounded, cp: p.cp, falls: p.falls, inv: p.invalids,
       ft: p.finishTick, prog: p.progress, at: p.aliveTicks, el: p.eliminated,
+      ...(p.dashCd || p.shoveCd ? { dash: p.dashCd, shove: p.shoveCd } : {}),
     })),
   });
 }
@@ -486,6 +633,10 @@ export function deserializeState(data, courseDef) {
   const state = createState(courseDef, [], { quota: migrated.quota, timeLimit: migrated.timeLimit });
   // createState with empty roster then rebuild players to preserve identities
   state.courseRef = migrated.courseRef;
+  state.quota = migrated.quota;
+  state.noDive = !!migrated.noDive;
+  state.bomb = migrated.bomb ? { ...migrated.bomb } : null;
+  state.gate = migrated.gate ? { ...migrated.gate, plates: migrated.gate.plates.slice() } : state.gate;
   state.kind = migrated.kind;
   state.tick = migrated.tick;
   state.phase = migrated.phase;
@@ -494,9 +645,10 @@ export function deserializeState(data, courseDef) {
   state.seenCmds = migrated.seenCmds.slice();
   state.stats = { ...migrated.stats };
   state.players = migrated.players.map(sp => ({
+    dashCd: 0, dashT: 0, shoveCd: 0, facing: { x: 0, z: 1 },
     ...sp,
     px: sp.x, py: sp.y, pz: sp.z,
-    diveReq: false,
+    diveReq: false, dashReq: false, shoveReq: false,
     pending: sp.pending || {},
     input: { mx: sp.input.mx, mz: sp.input.mz },
   }));
