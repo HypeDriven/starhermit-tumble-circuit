@@ -103,6 +103,9 @@ for (const v of views) {
   const results = () => page.getByText('Score breakdown').first().isVisible().catch(() => false);
   const go = async () => { await page.getByRole('button', { name: 'Pause', exact: true }).first().waitFor({ timeout: 60000 }); await page.waitForTimeout(3300); };
   const card = async (re) => { const el = page.getByRole('button', { name: re }).first(); await el.waitFor({ timeout: 15000 }); await page.waitForTimeout(2500); let b = await el.boundingBox(); for (let i = 0; i < 40; i++) { await page.waitForTimeout(250); const n = await el.boundingBox(); const settled = n && b && n.y === b.y && n.x === b.x; b = n; if (settled && b.y >= 0 && b.y < H) break; } await tapAt(b.x + b.width / 2, b.y + b.height / 2); };
+  /** Repeat an action until its expected result shows (taps on the software renderer are sometimes dropped). */
+  const until = async (action, check) => { for (let i = 0; i < 4; i++) { try { await action(); } catch (e) { if (i === 0) throw e; } if (await check().waitFor({ timeout: 15000 }).then(() => true, () => false)) return; } throw new Error('action had no effect'); };
+  const btn = (n) => page.getByRole('button', { name: n, exact: true }).first();
   try {
     await shot('title');
     if (v.name === 'landscape') {
@@ -110,39 +113,35 @@ for (const v of views) {
       await page.getByText('How to play').first().waitFor({ timeout: 15000 });
       await page.waitForTimeout(600);
       await shot('help');
-      await press('Done');
+      await until(() => press('Done'), () => btn('Settings'));
       await page.waitForTimeout(800);
-      await press('Settings');
-      await page.getByRole('button', { name: 'Open Options' }).first().waitFor({ timeout: 15000 });
+      await until(() => press('Settings'), () => page.getByRole('button', { name: 'Open Options' }).first());
       await page.waitForTimeout(600);
       await shot('settings');
-      await press('Done');
-      await page.getByRole('button', { name: 'Play', exact: true }).first().waitFor({ timeout: 15000 });
+      await until(() => press('Done'), () => btn('Play'));
       await page.waitForTimeout(600);
-      await press('Play');
-      await card(/^Practice,/);
-      await press('Start');
+      await until(() => press('Play'), () => page.getByRole('button', { name: /^Practice,/ }).first());
+      await until(() => card(/^Practice,/), () => btn('Start'));
+      await until(() => press('Start'), () => btn('Pause'));
       await go();
       await shot('practice');
-      await page.keyboard.press('Escape');
-      await find('Resume').waitFor({ timeout: 15000 });
+      await until(() => page.keyboard.press('Escape'), () => find('Resume'));
       await page.waitForTimeout(400);
       await shot('pause');
       await press('Leave round');
       await page.getByText('Choose a mode').first().waitFor({ timeout: 15000 });
     } else {
-      await press('Play');
-      await page.getByText('Choose a mode').first().waitFor({ timeout: 15000 });
+      await until(() => press('Play'), () => page.getByText('Choose a mode').first());
       await shot('modes');
-      await card(/^Journey,/);
-      await card(/^1\. Warm-Up Walk/);
+      await until(() => card(/^Journey,/), () => page.getByRole('button', { name: /^1\. Warm-Up Walk/ }).first());
+      await until(() => card(/^1\. Warm-Up Walk/), () => btn('Pause'));
       await go();
       await shot('race-start');
       if (cdp) {
         const sx = 83, sy = H - 83;
         const stick = { x: sx, y: sy - 50, id: 1 };
         // each cycle: a finger on the stick pushed forward, then a second finger taps Jump or Dive; both lift together
-        for (let i = 0; i < 120 && !(await results()); i++) {
+        for (let i = 0; i < 360 && !(await results()); i++) {
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 1 }] });
           for (let k = 1; k <= 5; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx, y: sy - 10 * k, id: 1 }] }); await page.waitForTimeout(16); }
           await page.waitForTimeout(Number(process.env.PRESS_WAIT || 250));
@@ -154,7 +153,7 @@ for (const v of views) {
         }
       } else {
         await page.keyboard.down('KeyW');
-        for (let i = 0; i < 300 && !(await results()); i++) {
+        for (let i = 0; i < 900 && !(await results()); i++) {
           await page.keyboard.press(i % 2 ? 'ShiftLeft' : 'Space');
           await page.waitForTimeout(80);
           if (i === 20) await shot('race');
