@@ -1,6 +1,6 @@
 # Tumble Circuit — Product and Game Specification
 
-**Document status:** running specification of Tumble Circuit on StarHermit 1.71.0 (host API minor 70).
+**Document status:** running specification of Tumble Circuit on StarHermit 1.72.0 (host API minor 71).
 **Game index:** 100  
 **Genre:** Realtime obstacle race  
 **Players:** 2–32 players as specified by playlist  
@@ -180,9 +180,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.71.0
+## Engine 1.72.0
 
-Browser play uses the StarHermit 1.71.0 web runtime with WebGPU and WebGL 2 fallback. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.72.0 web runtime with WebGPU and WebGL 2 fallback. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
